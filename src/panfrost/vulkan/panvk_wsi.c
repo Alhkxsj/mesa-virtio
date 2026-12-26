@@ -214,7 +214,7 @@ panvk_wsi_kcpu_fences_enabled(struct panvk_physical_device *physical_device)
    const char *option = getenv("PANVK_KBASE_WSI_KCPU_FENCES");
    const bool force_on = option && !strcmp(option, "1");
    if (kbase_kmod_dev_virtio(physical_device->kmod.dev))
-      return false;
+      return (!option || force_on) && panvk_kbase_sync_type.export_sync_file;
    return (!option || strcmp(option, "0")) &&
           panvk_physical_device_uses_kbase(physical_device) &&
           panvk_kbase_sync_type.export_sync_file &&
@@ -299,8 +299,7 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
       false;
 #endif
    const bool kcpu_fences =
-      !sw_device && !is_virtio_kbase &&
-      panvk_wsi_kcpu_fences_enabled(physical_device);
+      !sw_device && panvk_wsi_kcpu_fences_enabled(physical_device);
    const char *idle_fence_option = getenv("PANVK_KBASE_DRI3_IDLE_FENCE");
    const bool no_present_idle_fence =
       !sw_device && !raw_fd_dri3 &&
@@ -327,7 +326,10 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
    if (result != VK_SUCCESS)
       return result;
 
-    physical_device->wsi_device.export_present_fence = kcpu_fences;
+   physical_device->wsi_device.export_present_fence =
+      kcpu_fences && !is_virtio_kbase;
+   physical_device->wsi_device.wayland_dma_buf_fences =
+      kcpu_fences && is_virtio_kbase;
     if (panvk_physical_device_uses_kbase(physical_device))
       p_atomic_set(
          &physical_device->wsi_device.cached_sync_file_import_export_result,

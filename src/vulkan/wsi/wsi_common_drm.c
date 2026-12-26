@@ -262,10 +262,12 @@ wsi_create_sync_for_dma_buf_wait(const struct wsi_swapchain *chain,
       return VK_ERROR_FEATURE_NOT_PRESENT;
 
    /* First, check if we even have the feature */
-   result = wsi_drm_check_dma_buf_sync_file_import_export(chain->wsi,
-                                                          chain->device);
-   if (result != VK_SUCCESS)
-      return result;
+   if (!chain->use_dma_buf_fences || !image->present_serial) {
+      result = wsi_drm_check_dma_buf_sync_file_import_export(chain->wsi,
+                                                            chain->device);
+      if (result != VK_SUCCESS)
+         return result;
+   }
 
    const struct vk_sync_type *sync_type =
       get_sync_file_sync_type(device, req_features);

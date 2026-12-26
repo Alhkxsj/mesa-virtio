@@ -3941,6 +3941,9 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
    bool alpha = pCreateInfo->compositeAlpha ==
                       VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
 
+   chain->base.use_dma_buf_fences =
+      wsi_device->wayland_dma_buf_fences && buffer_type == WSI_WL_BUFFER_NATIVE &&
+      !chain->base.image_info.explicit_sync;
    chain->base.destroy = wsi_wl_swapchain_destroy;
    chain->base.get_wsi_image = wsi_wl_swapchain_get_wsi_image;
    chain->base.acquire_next_image = chain->base.image_info.explicit_sync

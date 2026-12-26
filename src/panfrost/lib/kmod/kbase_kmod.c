@@ -1760,6 +1760,23 @@ kbase_kmod_bo_dmabuf_fd(struct pan_kmod_bo *bo)
  * invalidate the CPU cache before reading data the GPU wrote.
  */
 int
+kbase_kmod_read_event(struct pan_kmod_bo *bo, uint64_t words[2])
+{
+#ifdef HAVE_KBASE_VDRM
+   if (bo && bo->dev->ops == &kbase_kmod_ops && bo->size >= 16 &&
+       (bo->flags & PAN_KMOD_BO_FLAG_CSF_EVENT)) {
+      struct kbase_kmod_bo *kbo = container_of(bo, struct kbase_kmod_bo, base);
+      struct kbase_virtio_dev *vdev = kbase_kmod_dev_virtio(bo->dev);
+      if (vdev && kbo->virtio_shadow_cpu)
+         return kbase_virtio_event_io(vdev, kbo->virtio_host_bo_id, 0, words,
+                                      16, false);
+   }
+#endif
+   errno = EINVAL;
+   return -1;
+}
+
+int
 kbase_kmod_bo_sync(struct pan_kmod_bo *bo, uint64_t offset, uint64_t size,
                     enum pan_kmod_bo_sync_type type)
 {

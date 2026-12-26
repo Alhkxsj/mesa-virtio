@@ -95,9 +95,11 @@ timeline_read_payload(struct panvk_kbase_timeline_sync *timeline,
    const bool is_virtio =
       kbase_kmod_dev_virtio(timeline->dev->kmod.dev) != NULL;
    if (is_virtio) {
-      if (kbase_kmod_bo_sync(timeline->payload_bo->bo, 0, 16,
-                             PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH_AND_INVALIDATE))
+      uint64_t words[2];
+      if (kbase_kmod_read_event(timeline->payload_bo->bo, words))
          return VK_ERROR_DEVICE_LOST;
+      *value = words[0];
+      return (uint32_t)words[1] ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
    } else if (!timeline->payload_bo->bo ||
               !(timeline->payload_bo->bo->flags & PAN_KMOD_BO_FLAG_IO_COHERENT)) {
 #if defined(__aarch64__)

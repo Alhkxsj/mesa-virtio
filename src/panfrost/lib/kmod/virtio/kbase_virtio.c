@@ -196,7 +196,7 @@ kbase_virtio_connect(int fd)
       return NULL;
    }
 
-   if (!vdrm->shmem || vdrm->shmem->rsp_mem_offset < sizeof(struct vkbase_shmem)) {
+   if (!vdrm->shmem || vdrm->shmem->rsp_mem_offset < offsetof(struct vkbase_shmem, event_request)) {
       vdrm_device_close(vdrm);
       free(vdev);
       errno = EPROTO;
@@ -766,6 +766,36 @@ transfer_failed(struct kbase_virtio_dev *vdev, int err)
    return -1;
 }
 
+static bool
+try_read_event(struct kbase_virtio_dev *vdev, uint32_t id, void *data)
+{
+   struct vkbase_shmem *sh = (struct vkbase_shmem *)vdev->vdrm->shmem;
+   if (!(vdev->caps & VKBASE_CAP_EVENT_READ) || !sh ||
+       sh->base.rsp_mem_offset < sizeof(*sh) ||
+       !__atomic_load_n(&sh->host_awake, __ATOMIC_ACQUIRE) ||
+       __atomic_exchange_n(&vdev->event_read_busy, true, __ATOMIC_ACQUIRE))
+      return false;
+
+   bool valid = false;
+   uint64_t prev = __atomic_load_n(&sh->event_request, __ATOMIC_RELAXED);
+   if (__atomic_load_n(&sh->event_reply, __ATOMIC_ACQUIRE) == prev) {
+      uint64_t request = (((prev >> 32) + 1) << 32) | id;
+      uint64_t start = virtio_monotonic_ns();
+      __atomic_store_n(&sh->event_request, request, __ATOMIC_RELEASE);
+      do {
+         if (__atomic_load_n(&sh->event_reply, __ATOMIC_ACQUIRE) == request) {
+            valid = sh->event_valid;
+            if (valid)
+               memcpy(data, sh->event_words, sizeof(sh->event_words));
+            break;
+         }
+      } while (__atomic_load_n(&sh->host_awake, __ATOMIC_ACQUIRE) &&
+               virtio_monotonic_ns() - start < 50000);
+   }
+   __atomic_store_n(&vdev->event_read_busy, false, __ATOMIC_RELEASE);
+   return valid;
+}
+
 int
 kbase_virtio_event_io(struct kbase_virtio_dev *vdev, uint32_t id,
                       uint64_t offset, void *data, uint64_t size, bool write)
@@ -774,6 +804,8 @@ kbase_virtio_event_io(struct kbase_virtio_dev *vdev, uint32_t id,
       return -1;
    if (!id || !data || !size || ((size | offset) & 7) || size > UINT64_MAX - offset)
       return transfer_failed(vdev, EINVAL);
+   if (!write && !offset && size == 16 && try_read_event(vdev, id, data))
+      return kbase_virtio_context_status(vdev);
    for (uint64_t done = 0; done < size;) {
       struct vkbase_ccmd_event_io_req req = {
          .hdr = { .cmd = VKBASE_CCMD_EVENT_IO, .len = sizeof(req) },
@@ -1605,13 +1637,11 @@ kbase_virtio_event_signal(struct kbase_virtio_dev *vdev)
 }
 
 static int
-export_locked(struct kbase_virtio_dev *vdev,
-                              const uint64_t *seqno_vas,
-                              const uint64_t *targets,
-                              uint32_t count,
-                              int *out_fence_fd)
+export_locked(struct kbase_virtio_dev *vdev, const uint64_t *seqno_vas,
+              const uint64_t *targets, uint32_t count, int *out_fence_fd)
 {
-   if (!vdev || !vdev->vdrm || !out_fence_fd || (count && (!seqno_vas || !targets))) {
+   if (!vdev || !vdev->vdrm || !out_fence_fd ||
+       (count && (!seqno_vas || !targets))) {
       errno = EINVAL;
       return -1;
    }
@@ -1619,89 +1649,85 @@ export_locked(struct kbase_virtio_dev *vdev,
    if (kbase_virtio_context_status(vdev))
       return -1;
 
-   uint32_t qids[16];
-   uint64_t generation[16];
-   if (count > ARRAY_SIZE(qids)) {
+   struct {
+      uint32_t queue;
+      uint64_t target;
+   } pending[16];
+   uint32_t nr = 0;
+   if (count > ARRAY_SIZE(pending)) {
       errno = ENOTSUP;
       return -1;
    }
 
-   if (count > 0) {
-      for (uint32_t i = 0; i < count; i++) {
-         uint32_t found = 0;
-         for (uint32_t q = 0; q < VKBASE_SHMEM_MAX_QUEUES; q++) {
-            if (seqno_vas[i] && vdev->queue_seqno_va[q] == seqno_vas[i]) {
-               found = q + 1;
-               break;
-            }
-         }
-         if (!found) {
-            errno = ENOTSUP;
-            return -1;
-         }
-         qids[i] = found;
-         generation[i] = vdev->queue_generation[found - 1];
+   for (uint32_t i = 0; i < count; i++) {
+      uint32_t q = 0;
+      while (q < VKBASE_SHMEM_MAX_QUEUES &&
+             vdev->queue_seqno_va[q] != seqno_vas[i])
+         q++;
+      if (!seqno_vas[i] || q == VKBASE_SHMEM_MAX_QUEUES ||
+          ((q == 1 || q == 63) && vdev->queue_seqno_va[1] &&
+           vdev->queue_seqno_va[63])) {
+         errno = ENOTSUP;
+         return -1;
       }
 
-      /* If multiple subqueues are referenced, wait for any earlier pending
-       * subqueues and arm the hardware KCPU fence on the final subqueue. */
-      for (uint32_t i = 0; i + 1 < count; i++) {
-         if (kbase_virtio_queue_completed(vdev, qids[i]) < targets[i]) {
-            if (kbase_virtio_queue_wait(vdev, qids[i], targets[i],
-                                        5000000000ull, NULL, &vdev->cache_lock) < 0)
-               return -1;
-            for (uint32_t j = 0; j < count; j++) {
-               if (generation[j] != vdev->queue_generation[qids[j] - 1]) {
-                  errno = ECANCELED;
-                  return -1;
-               }
-            }
-         }
+      uint32_t j = 0;
+      while (j < nr && pending[j].queue != q + 1)
+         j++;
+      if (j == nr) {
+         pending[j].queue = q + 1;
+         pending[j].target = targets[i];
+         nr++;
+      } else {
+         pending[j].target = MAX2(pending[j].target, targets[i]);
+      }
+   }
+
+   int combined = -1;
+   for (uint32_t i = 0; i < nr; i++) {
+      uint32_t qid = pending[i].queue;
+      if (kbase_virtio_queue_completed(vdev, qid) >= pending[i].target)
+         continue;
+
+      struct vkbase_ccmd_queue_wait_req req = {
+         .hdr = { .cmd = VKBASE_CCMD_QUEUE_WAIT, .len = sizeof(req) },
+         .queue_id = qid,
+         .flags = VKBASE_QUEUE_WAIT_FLAG_ASYNC_FENCE,
+         .target_seqno = pending[i].target,
+      };
+      struct vdrm_execbuf_params p = {
+         .ring_idx = qid < 64 ? qid : (qid % 63u) + 1u,
+         .req = &req.hdr,
+         .needs_out_fence_fd = true,
+         .fence_fd = -1,
+      };
+      int ret = vdrm_execbuf(vdev->vdrm, &p);
+      if (ret < 0 || p.fence_fd < 0) {
+         if (p.fence_fd >= 0)
+            close(p.fence_fd);
+         if (combined >= 0)
+            close(combined);
+         errno = ret < 0 ? -ret : EIO;
+         return -1;
       }
 
-      uint32_t last_q = qids[count - 1];
-      uint64_t last_target = targets[count - 1];
-      /* Briefly spin on live shmem seqno (up to 60 us) when Host fast-ring
-       * mirror is active: catches fast frames without a virtio-gpu VM-exit. */
-      if ((vdev->caps & VKBASE_CAP_FAST_RING) &&
-          kbase_virtio_queue_completed(vdev, last_q) < last_target) {
-         uint64_t frq = virtio_cntfrq();
-         uint64_t t0 = frq ? virtio_cntvct() : virtio_monotonic_ns();
-         uint64_t dt = frq ? (uint64_t)((60000ull * frq) / 1000000000ull) : 60000ull;
-         while (kbase_virtio_queue_completed(vdev, last_q) < last_target) {
-            uint64_t now_t = frq ? virtio_cntvct() : virtio_monotonic_ns();
-            if (now_t - t0 >= dt)
-               break;
-#if defined(__aarch64__)
-            __asm__ volatile("yield" ::: "memory");
-#endif
-         }
-      }
-      if (kbase_virtio_queue_completed(vdev, last_q) < last_target) {
-         uint32_t fence_ring = (last_q > 0 && last_q < 64)
-                                  ? last_q
-                                  : ((last_q % 63u) + 1u);
-         struct vkbase_ccmd_queue_wait_req req = {
-            .hdr = { .cmd = VKBASE_CCMD_QUEUE_WAIT, .len = sizeof(req) },
-            .queue_id = last_q,
-            .flags = VKBASE_QUEUE_WAIT_FLAG_ASYNC_FENCE,
-            .target_seqno = last_target,
-            .timeout_ns = 0,
-         };
-         struct vdrm_execbuf_params p = {
-            .ring_idx = fence_ring,
-            .req = &req.hdr,
-            .needs_out_fence_fd = true,
-            .fence_fd = -1,
-         };
-         int ret = vdrm_execbuf(vdev->vdrm, &p);
-         if (ret < 0 || p.fence_fd < 0) {
-            errno = ret < 0 ? -ret : EIO;
+      if (combined < 0) {
+         combined = p.fence_fd;
+      } else {
+         ret = sync_accumulate("panvk", &combined, p.fence_fd);
+         int err = errno;
+         close(p.fence_fd);
+         if (ret < 0) {
+            close(combined);
+            errno = err;
             return -1;
          }
-         *out_fence_fd = p.fence_fd;
-         return 0;
       }
+   }
+
+   if (combined >= 0) {
+      *out_fence_fd = combined;
+      return 0;
    }
 
    /* Already signaled (or wait_count == 0): create a local already-signaled

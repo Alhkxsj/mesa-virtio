@@ -81,6 +81,7 @@ struct kbase_virtio_dev {
    uint32_t gpu_cache_cnt[KBASE_VIRTIO_BO_CACHE_BUCKETS];
    struct kbase_virtio_gpu_cached_bo
       gpu_cache[KBASE_VIRTIO_BO_CACHE_BUCKETS][KBASE_VIRTIO_BO_CACHE_MAX_PER];
+   bool event_read_busy;
 };
 
 struct kbase_virtio_dev *kbase_virtio_connect(int fd);

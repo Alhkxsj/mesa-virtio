@@ -1227,7 +1227,7 @@ get_buffer_format_features(struct panvk_physical_device *physical_device,
 
 static uint32_t
 panvk_get_mod_format_caps(const struct panvk_physical_device *pdev,
-                          enum pipe_format pfmt, uint64_t mod)
+                          VkFormat format, uint64_t mod)
 {
    const unsigned arch = pan_arch(pdev->kmod.dev->props.gpu_id);
    const struct pan_mod_handler *mod_handler = pan_mod_get_handler(arch, mod);
@@ -1237,7 +1237,21 @@ panvk_get_mod_format_caps(const struct panvk_physical_device *pdev,
    if (drm_is_afbc(mod) && PANVK_DEBUG(WSI_NO_AFBC))
       return 0;
 
-   return mod_handler->get_format_caps(&pdev->kmod.dev->props, pfmt, mod);
+   const unsigned planes = vk_format_get_plane_count(format);
+   if (planes > 1 && mod != DRM_FORMAT_MOD_LINEAR)
+      return 0;
+
+   uint32_t caps = ~0u;
+   for (unsigned i = 0; i < planes; ++i) {
+      const enum pipe_format pfmt =
+         vk_format_to_pipe_format(vk_format_get_plane_format(format, i));
+      if (pfmt == PIPE_FORMAT_NONE || !pdev->formats.all[pfmt].hw)
+         return 0;
+
+      caps &= mod_handler->get_format_caps(&pdev->kmod.dev->props, pfmt, mod);
+   }
+
+   return caps;
 }
 
 static bool
@@ -1296,7 +1310,6 @@ panvk_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
    }
 
    const uint32_t plane_count = vk_format_get_plane_count(format);
-   enum pipe_format pfmt = vk_format_to_pipe_format(format);
 
    PAN_SUPPORTED_MODIFIERS(supported);
    const bool virtio_kbase =
@@ -1315,7 +1328,7 @@ panvk_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
             if (virtio_kbase && !panvk_virtio_kbase_mod_supported(mod))
                continue;
             uint32_t caps =
-               panvk_get_mod_format_caps(physical_device, pfmt, mod);
+               panvk_get_mod_format_caps(physical_device, format, mod);
 
             if (!(caps & PAN_MOD_FORMAT_CAP_WSI))
                continue;
@@ -1352,7 +1365,7 @@ panvk_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
             if (virtio_kbase && !panvk_virtio_kbase_mod_supported(mod))
                continue;
             uint32_t caps =
-               panvk_get_mod_format_caps(physical_device, pfmt, mod);
+               panvk_get_mod_format_caps(physical_device, format, mod);
 
             if (!(caps & PAN_MOD_FORMAT_CAP_WSI))
                continue;
@@ -1525,7 +1538,7 @@ get_image_format_properties(struct panvk_physical_device *physical_device,
          goto unsupported;
 
       uint32_t caps = panvk_get_mod_format_caps(
-         physical_device, format, mod_info->drmFormatModifier);
+         physical_device, info->format, mod_info->drmFormatModifier);
       if (!(caps & PAN_MOD_FORMAT_CAP_WSI))
          goto unsupported;
 
