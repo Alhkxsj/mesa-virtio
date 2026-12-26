@@ -1491,6 +1491,18 @@ kbase_csf_queue_is_busy(struct kbase_csf_queue *queue)
    return seqno < target && error == 0;
 }
 
+uint32_t
+kbase_csf_queue_virtio_id(struct kbase_csf_queue *queue)
+{
+   if (!queue)
+      return 0;
+#ifdef HAVE_KBASE_VDRM
+   return queue->virtio_queue_id;
+#else
+   return 0;
+#endif
+}
+
 static int
 flush_ring_range(struct kbase_csf_context *ctx, struct kbase_csf_queue *q)
 {

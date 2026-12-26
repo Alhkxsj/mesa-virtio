@@ -1776,6 +1776,55 @@ kbase_kmod_read_event(struct pan_kmod_bo *bo, uint64_t words[2])
    return -1;
 }
 
+uint64_t
+kbase_kmod_virtio_queue_completed(struct pan_kmod_dev *dev, uint32_t queue_id)
+{
+#ifdef HAVE_KBASE_VDRM
+   struct kbase_virtio_dev *vdev = kbase_kmod_dev_virtio(dev);
+   if (vdev && queue_id)
+      return kbase_virtio_queue_completed(vdev, queue_id);
+#endif
+   (void)dev;
+   (void)queue_id;
+   return 0;
+}
+
+bool
+kbase_kmod_virtio_host_awake(struct pan_kmod_dev *dev)
+{
+#ifdef HAVE_KBASE_VDRM
+   struct kbase_virtio_dev *vdev = kbase_kmod_dev_virtio(dev);
+   if (vdev)
+      return kbase_virtio_host_awake(vdev);
+#endif
+   (void)dev;
+   return false;
+}
+
+bool
+kbase_kmod_virtio_has_fast_ring(struct pan_kmod_dev *dev)
+{
+#ifdef HAVE_KBASE_VDRM
+   struct kbase_virtio_dev *vdev = kbase_kmod_dev_virtio(dev);
+   if (vdev)
+      return (vdev->caps & VKBASE_CAP_FAST_RING) != 0;
+#endif
+   (void)dev;
+   return false;
+}
+
+int
+kbase_kmod_virtio_context_status(struct pan_kmod_dev *dev)
+{
+#ifdef HAVE_KBASE_VDRM
+   struct kbase_virtio_dev *vdev = kbase_kmod_dev_virtio(dev);
+   if (vdev)
+      return kbase_virtio_context_status(vdev);
+#endif
+   (void)dev;
+   return 0;
+}
+
 int
 kbase_kmod_bo_sync(struct pan_kmod_bo *bo, uint64_t offset, uint64_t size,
                     enum pan_kmod_bo_sync_type type)

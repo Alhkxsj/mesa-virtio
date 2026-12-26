@@ -113,6 +113,8 @@ send_bo_free_async(struct kbase_virtio_dev *vdev, uint32_t host_bo_id)
    };
    if (vdrm_send_req(vdev->vdrm, &req.hdr, false))
       __atomic_store_n(&vdev->vdrm->transport_failed, true, __ATOMIC_RELEASE);
+   else
+      __atomic_store_n(&vdev->last_ctrl_seqno, req.hdr.seqno, __ATOMIC_RELEASE);
 }
 
 static int
@@ -402,6 +404,7 @@ kbase_virtio_alloc_host_visible(struct kbase_virtio_dev *vdev,
                               VIRTGPU_BLOB_FLAG_USE_MAPPABLE,
                               blob_id, 0, &nop_req);
       if (handle) {
+         __atomic_store_n(&vdev->last_ctrl_seqno, nop_req.seqno, __ATOMIC_RELEASE);
          cpu = vdrm_bo_map(vdev->vdrm, handle, alloc_size, NULL);
          if (cpu && cpu != MAP_FAILED)
             break;
@@ -502,6 +505,7 @@ kbase_virtio_alloc_dma_heap_shared(struct kbase_virtio_dev *vdev,
       errno = ENOMEM;
       return -1;
    }
+   __atomic_store_n(&vdev->last_ctrl_seqno, nop_req.seqno, __ATOMIC_RELEASE);
 
    uint32_t res_id = vdrm_handle_to_res_id(vdev->vdrm, handle);
    if (!res_id) {
@@ -862,6 +866,7 @@ kbase_virtio_bo_write(struct kbase_virtio_dev *vdev,
          free(buf);
          return transfer_failed(vdev, EIO);
       }
+      __atomic_store_n(&vdev->last_ctrl_seqno, req->hdr.seqno, __ATOMIC_RELEASE);
       done += chunk;
    }
 
@@ -1156,7 +1161,7 @@ kbase_virtio_csf_submit(struct kbase_virtio_dev *vdev,
          vdrm_clean = (vdev->vdrm->reqbuf_len == 0) &&
                       !virtio_seqno_before(
                          __atomic_load_n(&sh->base.seqno, __ATOMIC_ACQUIRE),
-                         vdev->vdrm->next_seqno);
+                         __atomic_load_n(&vdev->last_ctrl_seqno, __ATOMIC_ACQUIRE));
          simple_mtx_unlock(&vdev->vdrm->eb_lock);
 
          if (vdrm_clean) {
@@ -1298,8 +1303,10 @@ kbase_virtio_csf_submit(struct kbase_virtio_dev *vdev,
       if (can_async) {
          req->flags = 0u;
          int ret = vdrm_send_req(vdev->vdrm, &req->hdr, false);
-         if (!ret)
+         if (!ret) {
+            __atomic_store_n(&vdev->last_ctrl_seqno, req->hdr.seqno, __ATOMIC_RELEASE);
             ret = vdrm_flush(vdev->vdrm);
+         }
          if ((uint8_t *)req != stack_buf)
             free(req);
          if (ret) {
@@ -1352,6 +1359,8 @@ kbase_virtio_csf_submit(struct kbase_virtio_dev *vdev,
       .fence_fd = -1,
    };
    int ret = vdrm_execbuf(vdev->vdrm, &p);
+   if (!ret)
+      __atomic_store_n(&vdev->last_ctrl_seqno, req->hdr.seqno, __ATOMIC_RELEASE);
    if ((uint8_t *)req != stack_buf)
       free(req);
    if (ret < 0) {
@@ -1372,6 +1381,17 @@ kbase_virtio_queue_completed(struct kbase_virtio_dev *vdev, uint32_t queue_id)
       return __atomic_load_n(&sh->queue_seqno[queue_id - 1], __ATOMIC_ACQUIRE);
    }
    return 0;
+}
+
+bool
+kbase_virtio_host_awake(struct kbase_virtio_dev *vdev)
+{
+   if (vdev && vdev->vdrm && vdev->vdrm->shmem &&
+       (vdev->caps & VKBASE_CAP_FAST_RING)) {
+      struct vkbase_shmem *sh = (struct vkbase_shmem *)vdev->vdrm->shmem;
+      return __atomic_load_n(&sh->host_awake, __ATOMIC_ACQUIRE) != 0;
+   }
+   return false;
 }
 
 int
@@ -1683,17 +1703,125 @@ export_locked(struct kbase_virtio_dev *vdev, const uint64_t *seqno_vas,
       }
    }
 
-   int combined = -1;
+   /* Brief zero-VM-exit shmem spin (default 60 us, override via
+    * PANVK_VIRTIO_EXPORT_SPIN_US) when Host worker is mirroring queue_seqno:
+    * fast GPU frames (20-50 us) complete here and take the 2 us local syncobj
+    * path instead of a 150-300 us virtio-gpu fence VM-exit + compositor wait.
+    * Heavy game frames fall through immediately to single-ccmd async fence. */
+   struct vkbase_shmem *sh = vdev->vdrm->shmem
+      ? (struct vkbase_shmem *)vdev->vdrm->shmem
+      : NULL;
+   static int export_spin_us_cached = -1;
+   int export_spin_us = __atomic_load_n(&export_spin_us_cached, __ATOMIC_RELAXED);
+   if (export_spin_us < 0) {
+      const char *env = getenv("PANVK_VIRTIO_EXPORT_SPIN_US");
+      if (env && *env) {
+         char *end = NULL;
+         long v = strtol(env, &end, 10);
+         export_spin_us = (end != env && v >= 0 && v <= 2000) ? (int)v : 0;
+      } else {
+         export_spin_us = 0;
+      }
+      __atomic_store_n(&export_spin_us_cached, export_spin_us, __ATOMIC_RELAXED);
+   }
+
+   if (nr > 0 && export_spin_us > 0 && sh &&
+       (vdev->caps & VKBASE_CAP_FAST_RING) &&
+       __atomic_load_n(&sh->host_awake, __ATOMIC_ACQUIRE)) {
+      bool any_pending = false;
+      for (uint32_t i = 0; i < nr; i++) {
+         if (kbase_virtio_queue_completed(vdev, pending[i].queue) < pending[i].target) {
+            any_pending = true;
+            break;
+         }
+      }
+      if (any_pending) {
+         uint64_t frq = virtio_cntfrq();
+         uint64_t t0 = frq ? virtio_cntvct() : virtio_monotonic_ns();
+         uint64_t dt = frq
+            ? (uint64_t)(((uint64_t)export_spin_us * 1000ull * frq) / 1000000000ull)
+            : (uint64_t)export_spin_us * 1000ull;
+         uint32_t iter = 0;
+         while (any_pending) {
+            any_pending = false;
+            for (uint32_t i = 0; i < nr; i++) {
+               if (kbase_virtio_queue_completed(vdev, pending[i].queue) < pending[i].target) {
+                  any_pending = true;
+                  break;
+               }
+            }
+            if (!any_pending)
+               break;
+            if ((iter & 7u) == 0) {
+               if (kbase_virtio_context_status(vdev) ||
+                   !__atomic_load_n(&sh->host_awake, __ATOMIC_ACQUIRE))
+                  break;
+               uint64_t now_t = frq ? virtio_cntvct() : virtio_monotonic_ns();
+               if (now_t - t0 >= dt)
+                  break;
+            }
+#if defined(__aarch64__)
+            __asm__ volatile("isb" ::: "memory");
+#endif
+            iter++;
+         }
+      }
+   }
+
+   if (kbase_virtio_context_status(vdev))
+      return -1;
+
+   uint32_t still_q[16];
+   uint64_t still_t[16];
+   uint32_t still_nr = 0;
    for (uint32_t i = 0; i < nr; i++) {
-      uint32_t qid = pending[i].queue;
-      if (kbase_virtio_queue_completed(vdev, qid) >= pending[i].target)
-         continue;
+      if (kbase_virtio_queue_completed(vdev, pending[i].queue) < pending[i].target) {
+         still_q[still_nr] = pending[i].queue;
+         still_t[still_nr] = pending[i].target;
+         still_nr++;
+      }
+   }
+
+   /* Single-ccmd multi-queue async fence: collapses N subqueue VM-exits +
+    * Guest sync_accumulate + N Host KCPU ioctls into 1 VM-exit + 1 KCPU ioctl. */
+   if (still_nr > 0 && (vdev->caps & VKBASE_CAP_MULTI_WAIT) &&
+       still_nr <= VKBASE_QUEUE_WAIT_MULTI_MAX) {
+      struct vkbase_ccmd_queue_wait_multi_req req = {
+         .hdr = { .cmd = VKBASE_CCMD_QUEUE_WAIT_MULTI, .len = sizeof(req) },
+         .count = still_nr,
+         .flags = VKBASE_QUEUE_WAIT_FLAG_ASYNC_FENCE,
+      };
+      for (uint32_t i = 0; i < still_nr; i++) {
+         req.queue_ids[i] = still_q[i];
+         req.target_seqnos[i] = still_t[i];
+      }
+      uint32_t q0 = still_q[0];
+      struct vdrm_execbuf_params p = {
+         .ring_idx = q0 < 64 ? q0 : (q0 % 63u) + 1u,
+         .req = &req.hdr,
+         .needs_out_fence_fd = true,
+         .fence_fd = -1,
+      };
+      int ret = vdrm_execbuf(vdev->vdrm, &p);
+      if (ret < 0 || p.fence_fd < 0) {
+         if (p.fence_fd >= 0)
+            close(p.fence_fd);
+         errno = ret < 0 ? -ret : EIO;
+         return -1;
+      }
+      *out_fence_fd = p.fence_fd;
+      return 0;
+   }
+
+   int combined = -1;
+   for (uint32_t i = 0; i < still_nr; i++) {
+      uint32_t qid = still_q[i];
 
       struct vkbase_ccmd_queue_wait_req req = {
          .hdr = { .cmd = VKBASE_CCMD_QUEUE_WAIT, .len = sizeof(req) },
          .queue_id = qid,
          .flags = VKBASE_QUEUE_WAIT_FLAG_ASYNC_FENCE,
-         .target_seqno = pending[i].target,
+         .target_seqno = still_t[i],
       };
       struct vdrm_execbuf_params p = {
          .ring_idx = qid < 64 ? qid : (qid % 63u) + 1u,

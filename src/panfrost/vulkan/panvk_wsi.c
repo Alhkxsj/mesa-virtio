@@ -348,7 +348,6 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
     * the previous linear-only behaviour on every platform. */
    const char *no_mods = getenv("PANVK_KBASE_WSI_NO_MODIFIERS");
    physical_device->wsi_device.supports_modifiers =
-      !is_virtio_kbase &&
       !(panvk_physical_device_uses_kbase(physical_device) && no_mods &&
         strcmp(no_mods, "0") != 0);
    physical_device->wsi_device.can_present_on_device =
