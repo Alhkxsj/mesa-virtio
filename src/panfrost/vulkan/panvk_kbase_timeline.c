@@ -972,29 +972,44 @@ timeline_watch_finish(struct panvk_kbase_timeline_watch *watch,
    bool need_gpu_wake = false;
 
    if (result == VK_SUCCESS) {
-      uint64_t payload;
-      result = timeline_read_payload(timeline, &payload);
-      if (result == VK_SUCCESS) {
+      const bool is_virtio =
+         kbase_kmod_dev_virtio(dev->kmod.dev) != NULL;
+      bool already_verified = false;
+      if (is_virtio) {
          mtx_lock(&timeline->mutex);
-         uint64_t prev_val = timeline->current_value;
-         timeline_set_current_locked(timeline, payload);
-         need_gpu_wake = timeline->has_gpu_wait &&
-                         timeline->max_gpu_wait_value > prev_val;
-         if (timeline->current_value >= timeline->max_gpu_wait_value)
-            timeline->has_gpu_wait = false;
-         if (timeline->current_value < watch->value)
-            result = VK_ERROR_DEVICE_LOST;
-         if (result == VK_SUCCESS)
-            timeline_wake_waiters_locked(timeline);
-         else
-            __atomic_store_n(&timeline->error, result, __ATOMIC_RELEASE);
+         if (timeline->error == VK_SUCCESS &&
+             timeline->current_value >= watch->value &&
+             !timeline->has_gpu_wait) {
+            already_verified = true;
+         }
          mtx_unlock(&timeline->mutex);
       }
 
-      if (result == VK_SUCCESS && need_gpu_wake) {
-         VkResult wake = timeline_notify_gpu(timeline);
-         if (wake != VK_SUCCESS)
-            result = wake;
+      if (!already_verified) {
+         uint64_t payload;
+         result = timeline_read_payload(timeline, &payload);
+         if (result == VK_SUCCESS) {
+            mtx_lock(&timeline->mutex);
+            uint64_t prev_val = timeline->current_value;
+            timeline_set_current_locked(timeline, payload);
+            need_gpu_wake = timeline->has_gpu_wait &&
+                            timeline->max_gpu_wait_value > prev_val;
+            if (timeline->current_value >= timeline->max_gpu_wait_value)
+               timeline->has_gpu_wait = false;
+            if (timeline->current_value < watch->value)
+               result = VK_ERROR_DEVICE_LOST;
+            if (result == VK_SUCCESS)
+               timeline_wake_waiters_locked(timeline);
+            else
+               __atomic_store_n(&timeline->error, result, __ATOMIC_RELEASE);
+            mtx_unlock(&timeline->mutex);
+         }
+
+         if (result == VK_SUCCESS && need_gpu_wake) {
+            VkResult wake = timeline_notify_gpu(timeline);
+            if (wake != VK_SUCCESS)
+               result = wake;
+         }
       }
    }
 

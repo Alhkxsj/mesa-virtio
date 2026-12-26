@@ -776,15 +776,37 @@ try_read_event(struct kbase_virtio_dev *vdev, uint32_t id, void *data)
    struct vkbase_shmem *sh = (struct vkbase_shmem *)vdev->vdrm->shmem;
    if (!(vdev->caps & VKBASE_CAP_EVENT_READ) || !sh ||
        sh->base.rsp_mem_offset < sizeof(*sh) ||
-       !__atomic_load_n(&sh->host_awake, __ATOMIC_ACQUIRE) ||
-       __atomic_exchange_n(&vdev->event_read_busy, true, __ATOMIC_ACQUIRE))
+       !__atomic_load_n(&sh->host_awake, __ATOMIC_ACQUIRE))
       return false;
+
+   /* Briefly spin to serialize concurrent Guest threads (e.g. timeline_wait +
+    * panvk:tlwatch) instead of bouncing one thread into a 300 us EVENT_IO VM-exit. */
+   uint64_t lock_start = 0;
+   uint32_t lock_iter = 0;
+   while (__atomic_exchange_n(&vdev->event_read_busy, true, __ATOMIC_ACQUIRE)) {
+      if ((lock_iter++ & 15u) == 0) {
+         if (!__atomic_load_n(&sh->host_awake, __ATOMIC_ACQUIRE))
+            return false;
+         uint64_t now = virtio_monotonic_ns();
+         if (!lock_start)
+            lock_start = now;
+         else if (now - lock_start >= 150000ull)
+            return false;
+      }
+#if defined(__aarch64__)
+      __asm__ volatile("yield" ::: "memory");
+#else
+      sched_yield();
+#endif
+   }
 
    bool valid = false;
    uint64_t prev = __atomic_load_n(&sh->event_request, __ATOMIC_RELAXED);
-   if (__atomic_load_n(&sh->event_reply, __ATOMIC_ACQUIRE) == prev) {
+   if (__atomic_load_n(&sh->event_reply, __ATOMIC_ACQUIRE) == prev &&
+       __atomic_load_n(&sh->host_awake, __ATOMIC_ACQUIRE)) {
       uint64_t request = (((prev >> 32) + 1) << 32) | id;
       uint64_t start = virtio_monotonic_ns();
+      uint32_t iter = 0;
       __atomic_store_n(&sh->event_request, request, __ATOMIC_RELEASE);
       do {
          if (__atomic_load_n(&sh->event_reply, __ATOMIC_ACQUIRE) == request) {
@@ -793,8 +815,16 @@ try_read_event(struct kbase_virtio_dev *vdev, uint32_t id, void *data)
                memcpy(data, sh->event_words, sizeof(sh->event_words));
             break;
          }
+         if ((++iter & 7u) != 0) {
+#if defined(__aarch64__)
+            __asm__ volatile("yield" ::: "memory");
+#else
+            sched_yield();
+#endif
+            continue;
+         }
       } while (__atomic_load_n(&sh->host_awake, __ATOMIC_ACQUIRE) &&
-               virtio_monotonic_ns() - start < 50000);
+               virtio_monotonic_ns() - start < 300000ull);
    }
    __atomic_store_n(&vdev->event_read_busy, false, __ATOMIC_RELEASE);
    return valid;
