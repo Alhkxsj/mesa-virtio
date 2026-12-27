@@ -52,24 +52,35 @@ virtio_seqno_before(uint32_t a, uint32_t b)
 }
 
 static int
-virtio_create_signaled_sync_file(int drm_fd)
+virtio_create_signaled_sync_file(struct kbase_virtio_dev *vdev)
 {
-   if (drm_fd < 0)
+   if (vdev->drm_fd < 0)
       return -1;
-   struct drm_syncobj_create create = {
-      .flags = DRM_SYNCOBJ_CREATE_SIGNALED,
-   };
-   if (ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_CREATE, &create) != 0)
-      return -1;
+
+   uint32_t handle = __atomic_load_n(&vdev->signaled_syncobj, __ATOMIC_ACQUIRE);
+   if (!handle) {
+      struct drm_syncobj_create create = {
+         .flags = DRM_SYNCOBJ_CREATE_SIGNALED,
+      };
+      if (ioctl(vdev->drm_fd, DRM_IOCTL_SYNCOBJ_CREATE, &create) != 0)
+         return -1;
+
+      if (__atomic_compare_exchange_n(&vdev->signaled_syncobj, &handle,
+                                      create.handle, false, __ATOMIC_ACQ_REL,
+                                      __ATOMIC_ACQUIRE)) {
+         handle = create.handle;
+      } else {
+         struct drm_syncobj_destroy destroy = { .handle = create.handle };
+         (void)ioctl(vdev->drm_fd, DRM_IOCTL_SYNCOBJ_DESTROY, &destroy);
+      }
+   }
+
    struct drm_syncobj_handle exp = {
-      .handle = create.handle,
+      .handle = handle,
       .flags = DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE,
       .fd = -1,
    };
-   int ret = ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &exp);
-   struct drm_syncobj_destroy destroy = { .handle = create.handle };
-   (void)ioctl(drm_fd, DRM_IOCTL_SYNCOBJ_DESTROY, &destroy);
-   if (ret != 0 || exp.fd < 0)
+   if (ioctl(vdev->drm_fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &exp) != 0)
       return -1;
    return exp.fd;
 }
@@ -302,6 +313,10 @@ kbase_virtio_disconnect(struct kbase_virtio_dev *vdev)
       mtx_unlock(&vdev->cache_lock);
       mtx_destroy(&vdev->cache_lock);
       vdev->cache_lock_init = false;
+   }
+   if (vdev->signaled_syncobj) {
+      struct drm_syncobj_destroy destroy = { .handle = vdev->signaled_syncobj };
+      (void)ioctl(vdev->drm_fd, DRM_IOCTL_SYNCOBJ_DESTROY, &destroy);
    }
    free(vdev->gpuprops_blob);
    if (vdev->vdrm)
@@ -669,6 +684,8 @@ kbase_virtio_alloc_gpu_only(struct kbase_virtio_dev *vdev,
    }
    if (!rsp->bo_id || !rsp->gpu_va || rsp->size < req.size ||
        rsp->size > UINT64_MAX - rsp->gpu_va) {
+      if (rsp->bo_id)
+         send_bo_free_async(vdev, rsp->bo_id);
       errno = EPROTO;
       return -1;
    }
@@ -808,6 +825,7 @@ try_read_event(struct kbase_virtio_dev *vdev, uint32_t id, void *data)
       uint64_t start = virtio_monotonic_ns();
       uint32_t iter = 0;
       __atomic_store_n(&sh->event_request, request, __ATOMIC_RELEASE);
+      __atomic_thread_fence(__ATOMIC_SEQ_CST);
       do {
          if (__atomic_load_n(&sh->event_reply, __ATOMIC_ACQUIRE) == request) {
             valid = sh->event_valid;
@@ -1186,18 +1204,15 @@ kbase_virtio_csf_submit(struct kbase_virtio_dev *vdev,
                              entries_bytes + payload_size, 8);
       if (rec_len <= 4096u) {
          struct vkbase_shmem *sh = (struct vkbase_shmem *)vdev->vdrm->shmem;
-         bool vdrm_clean = false;
+         bool queued = false;
+         bool need_wake = false;
+         mtx_lock(&vdev->cache_lock);
          simple_mtx_lock(&vdev->vdrm->eb_lock);
-         vdrm_clean = (vdev->vdrm->reqbuf_len == 0) &&
-                      !virtio_seqno_before(
-                         __atomic_load_n(&sh->base.seqno, __ATOMIC_ACQUIRE),
-                         __atomic_load_n(&vdev->last_ctrl_seqno, __ATOMIC_ACQUIRE));
-         simple_mtx_unlock(&vdev->vdrm->eb_lock);
-
+         bool vdrm_clean = (vdev->vdrm->reqbuf_len == 0) &&
+                           !virtio_seqno_before(
+                              __atomic_load_n(&sh->base.seqno, __ATOMIC_ACQUIRE),
+                              __atomic_load_n(&vdev->last_ctrl_seqno, __ATOMIC_ACQUIRE));
          if (vdrm_clean) {
-            bool queued = false;
-            bool need_wake = false;
-            mtx_lock(&vdev->cache_lock);
             uint32_t head = __atomic_load_n(&sh->fast_head, __ATOMIC_RELAXED);
             uint32_t tail = __atomic_load_n(&sh->fast_tail, __ATOMIC_ACQUIRE);
             uint32_t used = head - tail;
@@ -1233,31 +1248,38 @@ kbase_virtio_csf_submit(struct kbase_virtio_dev *vdev,
                need_wake = (__atomic_load_n(&sh->host_awake, __ATOMIC_ACQUIRE) == 0u);
                for (uint32_t i = 0; i < nr_entries; i++) {
                   uint32_t qid = entries[i].queue_id;
-                  if (qid && qid <= VKBASE_SHMEM_MAX_QUEUES)
-                     vdev->queue_last_seqno[qid - 1u] = entries[i].target_seqno;
+                  if (qid && qid <= VKBASE_SHMEM_MAX_QUEUES) {
+                     uint32_t idx = qid - 1u;
+                     if (kbase_virtio_queue_completed(vdev, qid) >= vdev->queue_last_seqno[idx])
+                        vdev->queue_unacked_bytes[idx] = 0;
+                     uint32_t padded = (entries[i].cmd_size + 63u) & ~63u;
+                     vdev->queue_unacked_bytes[idx] += padded;
+                     vdev->queue_last_seqno[idx] = entries[i].target_seqno;
+                  }
                }
                queued = true;
             }
-            mtx_unlock(&vdev->cache_lock);
+         }
+         simple_mtx_unlock(&vdev->vdrm->eb_lock);
+         mtx_unlock(&vdev->cache_lock);
 
-            if (queued) {
-               if (need_wake) {
-                  struct vdrm_ccmd_req wake_req = {
-                     .cmd = VKBASE_CCMD_NOP,
-                     .len = sizeof(wake_req),
-                  };
-                  if (vdrm_send_req(vdev->vdrm, &wake_req, false) ||
-                      vdrm_flush(vdev->vdrm)) {
-                     __atomic_store_n(&vdev->vdrm->transport_failed, true,
-                                      __ATOMIC_RELEASE);
-                     errno = EIO;
-                     return -1;
-                  }
+         if (queued) {
+            if (need_wake) {
+               struct vdrm_ccmd_req wake_req = {
+                  .cmd = VKBASE_CCMD_NOP,
+                  .len = sizeof(wake_req),
+               };
+               if (vdrm_send_req(vdev->vdrm, &wake_req, false) ||
+                   vdrm_flush(vdev->vdrm)) {
+                  __atomic_store_n(&vdev->vdrm->transport_failed, true,
+                                   __ATOMIC_RELEASE);
+                  errno = EIO;
+                  return -1;
                }
-               if (out_fence_fd)
-                  *out_fence_fd = -1;
-               return 0;
             }
+            if (out_fence_fd)
+               *out_fence_fd = -1;
+            return 0;
          }
       }
    }
@@ -1696,8 +1718,10 @@ export_locked(struct kbase_virtio_dev *vdev, const uint64_t *seqno_vas,
       return -1;
    }
    *out_fence_fd = -1;
-   if (kbase_virtio_context_status(vdev))
+   if (kbase_virtio_context_status(vdev)) {
+      mtx_unlock(&vdev->cache_lock);
       return -1;
+   }
 
    struct {
       uint32_t queue;
@@ -1705,6 +1729,7 @@ export_locked(struct kbase_virtio_dev *vdev, const uint64_t *seqno_vas,
    } pending[16];
    uint32_t nr = 0;
    if (count > ARRAY_SIZE(pending)) {
+      mtx_unlock(&vdev->cache_lock);
       errno = ENOTSUP;
       return -1;
    }
@@ -1717,6 +1742,7 @@ export_locked(struct kbase_virtio_dev *vdev, const uint64_t *seqno_vas,
       if (!seqno_vas[i] || q == VKBASE_SHMEM_MAX_QUEUES ||
           ((q == 1 || q == 63) && vdev->queue_seqno_va[1] &&
            vdev->queue_seqno_va[63])) {
+         mtx_unlock(&vdev->cache_lock);
          errno = ENOTSUP;
          return -1;
       }
@@ -1732,11 +1758,14 @@ export_locked(struct kbase_virtio_dev *vdev, const uint64_t *seqno_vas,
          pending[j].target = MAX2(pending[j].target, targets[i]);
       }
    }
+   /* Release cache_lock before spinning or issuing vdrm_execbuf so concurrent
+    * submit/wait threads on other queues are never stalled. */
+   mtx_unlock(&vdev->cache_lock);
 
-   /* Brief zero-VM-exit shmem spin (default 60 us, override via
+   /* Brief zero-VM-exit shmem spin (default 120 us, override via
     * PANVK_VIRTIO_EXPORT_SPIN_US) when Host worker is mirroring queue_seqno:
-    * fast GPU frames (20-50 us) complete here and take the 2 us local syncobj
-    * path instead of a 150-300 us virtio-gpu fence VM-exit + compositor wait.
+    * fast GPU frames (20-100 us) complete here and take the 2 us local syncobj
+    * path instead of a 250-350 us virtio-gpu fence VM-exit + compositor wait.
     * Heavy game frames fall through immediately to single-ccmd async fence. */
    struct vkbase_shmem *sh = vdev->vdrm->shmem
       ? (struct vkbase_shmem *)vdev->vdrm->shmem
@@ -1748,9 +1777,9 @@ export_locked(struct kbase_virtio_dev *vdev, const uint64_t *seqno_vas,
       if (env && *env) {
          char *end = NULL;
          long v = strtol(env, &end, 10);
-         export_spin_us = (end != env && v >= 0 && v <= 2000) ? (int)v : 0;
+         export_spin_us = (end != env && v >= 0 && v <= 2000) ? (int)v : 120;
       } else {
-         export_spin_us = 0;
+         export_spin_us = 120;
       }
       __atomic_store_n(&export_spin_us_cached, export_spin_us, __ATOMIC_RELAXED);
    }
@@ -1891,7 +1920,7 @@ export_locked(struct kbase_virtio_dev *vdev, const uint64_t *seqno_vas,
    /* Already signaled (or wait_count == 0): create a local already-signaled
     * Linux sync_file fd via DRM_IOCTL_SYNCOBJ_* (zero VM-exits, ~2 us);
     * fall back to a 0-wait fenced NOP only if syncobj ioctls are unavailable. */
-   int local_fd = virtio_create_signaled_sync_file(vdev->drm_fd);
+   int local_fd = virtio_create_signaled_sync_file(vdev);
    if (local_fd >= 0) {
       *out_fence_fd = local_fd;
       return 0;
@@ -1927,10 +1956,21 @@ kbase_virtio_export_sync_file(struct kbase_virtio_dev *vdev,
       *out_fence_fd = -1;
    if (kbase_virtio_context_status(vdev) || !vdev->cache_lock_init)
       return -1;
+   if (!seqno_vas || !targets || !out_fence_fd) {
+      errno = EINVAL;
+      return -1;
+   }
    mtx_lock(&vdev->cache_lock);
-   int ret = export_locked(vdev, seqno_vas, targets, count, out_fence_fd);
-   mtx_unlock(&vdev->cache_lock);
-   return ret;
+   /* export_locked releases vdev->cache_lock before spinning/vdrm_execbuf. */
+   return export_locked(vdev, seqno_vas, targets, count, out_fence_fd);
+}
+
+uint32_t
+kbase_virtio_queue_generation(struct kbase_virtio_dev *vdev, uint32_t queue_id)
+{
+   if (!vdev || !queue_id || queue_id > VKBASE_SHMEM_MAX_QUEUES)
+      return 0;
+   return __atomic_load_n(&vdev->queue_generation[queue_id - 1u], __ATOMIC_ACQUIRE);
 }
 
 int

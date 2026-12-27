@@ -152,9 +152,13 @@ kbase_compute_encode_streams(struct panvk_gpu_queue *queue, uint32_t subqueue,
 {
    struct panvk_device *dev = to_panvk_device(queue->vk.base.device);
    const struct drm_panthor_csif_info *csif = panvk_get_csif_props(dev);
+   /* On virtio-kbase with CSF_EVENT + ACE-Lite, timeline payload_bo is a native
+    * Host BASE_MEM_CSF_EVENT | BASE_MEM_COHERENT_SYSTEM BO (coherent between
+    * Mali GPU and Host CPU), so no redundant post_clean_timeline_l2 is needed. */
    const bool non_coherent_timeline =
-      (kbase_kmod_dev_virtio(dev->kmod.dev) != NULL) ||
-      !(dev->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_IO_COHERENT);
+      !(dev->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_IO_COHERENT) ||
+      (kbase_kmod_dev_virtio(dev->kmod.dev) != NULL &&
+       !(dev->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_CSF_EVENT));
    if (non_coherent_timeline && (timeline_wait_count || timeline_signal_count))
       skip_pre_flush = false;
    struct panvk_kbase_csf_encode_info info = {

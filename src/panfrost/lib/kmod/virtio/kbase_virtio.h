@@ -83,6 +83,7 @@ struct kbase_virtio_dev {
       gpu_cache[KBASE_VIRTIO_BO_CACHE_BUCKETS][KBASE_VIRTIO_BO_CACHE_MAX_PER];
    bool event_read_busy;
    uint32_t last_ctrl_seqno;
+   uint32_t signaled_syncobj;
 };
 
 struct kbase_virtio_dev *kbase_virtio_connect(int fd);
@@ -253,6 +254,7 @@ int kbase_virtio_scanout_bind(struct kbase_virtio_dev *vdev,
                               uint64_t modifier);
 
 uint64_t kbase_virtio_queue_completed(struct kbase_virtio_dev *vdev, uint32_t queue_id);
+uint32_t kbase_virtio_queue_generation(struct kbase_virtio_dev *vdev, uint32_t queue_id);
 bool kbase_virtio_host_awake(struct kbase_virtio_dev *vdev);
 
 #endif /* KBASE_VIRTIO_H_ */

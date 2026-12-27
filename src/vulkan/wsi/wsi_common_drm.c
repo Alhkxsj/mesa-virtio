@@ -32,6 +32,7 @@
 #include "vk_device.h"
 #include "vk_fence.h"
 #include "vk_physical_device.h"
+#include "vk_sync_dummy.h"
 #include "vk_log.h"
 #include "vk_util.h"
 #include "drm-uapi/drm_fourcc.h"
@@ -39,6 +40,7 @@
 #include "util/libsync.h"
 
 #include <errno.h>
+#include <poll.h>
 #include <time.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -210,6 +212,13 @@ wsi_signal_dma_buf_from_semaphore(const struct wsi_swapchain *chain,
    return result;
 }
 
+static bool
+wsi_sync_file_is_signaled(int fd)
+{
+   struct pollfd pfd = { .fd = fd, .events = POLLIN };
+   return poll(&pfd, 1, 0) == 1 && pfd.revents == POLLIN;
+}
+
 VkResult
 wsi_signal_dma_buf_from_fence(const struct wsi_swapchain *chain,
                               const struct wsi_image *image, VkFence fence_handle)
@@ -222,9 +231,18 @@ wsi_signal_dma_buf_from_fence(const struct wsi_swapchain *chain,
 
    int fd = -1;
    VkResult result = vk_sync_export_sync_file(device, sync, &fd);
-   if (result == VK_SUCCESS)
-      result = fd < 0 ? VK_ERROR_INVALID_EXTERNAL_HANDLE :
-                        wsi_dma_buf_import_sync_file(image->dma_buf_fd, fd);
+   if (result == VK_SUCCESS) {
+      if (fd < 0) {
+         result = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+      } else {
+         /* If the GPU work is already complete (e.g. signaled via zero-VM-exit
+          * shmem spin), importing an already-signaled fence onto dma_resv is a
+          * no-op; skipping the ioctl avoids forcing downstream Wayland/acquire
+          * paths to export & poll a redundant fence. */
+         if (!wsi_sync_file_is_signaled(fd))
+            result = wsi_dma_buf_import_sync_file(image->dma_buf_fd, fd);
+      }
+   }
    if (fd >= 0)
       close(fd);
    return result;
@@ -278,6 +296,14 @@ wsi_create_sync_for_dma_buf_wait(const struct wsi_swapchain *chain,
    result = wsi_dma_buf_export_sync_file(image->dma_buf_fd, &sync_file_fd);
    if (result != VK_SUCCESS)
       return result;
+
+   /* If the dma-buf fence is already signaled, return a lightweight dummy
+    * signaled sync instead of importing a sync_file that forces a CPU poll
+    * on the next vkQueueSubmit. */
+   if (wsi_sync_file_is_signaled(sync_file_fd)) {
+      close(sync_file_fd);
+      return vk_sync_create(device, &vk_sync_dummy_type, 0, 0, sync_out);
+   }
 
    struct vk_sync *sync = NULL;
    result = vk_sync_create(device, sync_type, VK_SYNC_IS_SHAREABLE, 0, &sync);

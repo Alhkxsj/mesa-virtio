@@ -29,6 +29,8 @@ uint64_t kbase_kmod_bo_gpu_va(struct pan_kmod_bo *bo);
 int kbase_kmod_read_event(struct pan_kmod_bo *bo, uint64_t words[2]);
 uint64_t kbase_kmod_virtio_queue_completed(struct pan_kmod_dev *dev,
                                            uint32_t queue_id);
+uint32_t kbase_kmod_virtio_queue_generation(struct pan_kmod_dev *dev,
+                                            uint32_t queue_id);
 bool kbase_kmod_virtio_host_awake(struct pan_kmod_dev *dev);
 bool kbase_kmod_virtio_has_fast_ring(struct pan_kmod_dev *dev);
 int kbase_kmod_virtio_context_status(struct pan_kmod_dev *dev);

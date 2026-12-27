@@ -1015,6 +1015,8 @@ kbase_kmod_bo_alloc(struct pan_kmod_dev *base, struct pan_kmod_vm *vm,
             return NULL;
          }
          bo->virtio_is_wc = want_wc;
+         if (dev->virtio->caps & VKBASE_CAP_ARENA_IO_COHERENT)
+            flags |= PAN_KMOD_BO_FLAG_IO_COHERENT;
       }
       pan_kmod_bo_init(&bo->base, base, vm, size, flags, prev + 1);
       if (bo->virtio_shadow_cpu)
@@ -1789,6 +1791,19 @@ kbase_kmod_virtio_queue_completed(struct pan_kmod_dev *dev, uint32_t queue_id)
    return 0;
 }
 
+uint32_t
+kbase_kmod_virtio_queue_generation(struct pan_kmod_dev *dev, uint32_t queue_id)
+{
+#ifdef HAVE_KBASE_VDRM
+   struct kbase_virtio_dev *vdev = kbase_kmod_dev_virtio(dev);
+   if (vdev && queue_id)
+      return kbase_virtio_queue_generation(vdev, queue_id);
+#endif
+   (void)dev;
+   (void)queue_id;
+   return 0;
+}
+
 bool
 kbase_kmod_virtio_host_awake(struct pan_kmod_dev *dev)
 {
@@ -2322,10 +2337,8 @@ kbase_kmod_get_timestamp(const struct pan_kmod_dev *dev, uint64_t *timestamp)
       int ret = kbase_virtio_get_timeinfo(kdev->virtio,
                                           BASE_TIMEINFO_TIMESTAMP_FLAG,
                                           NULL, NULL, timestamp, NULL);
-      if (ret < 0) {
-         errno = -ret;
+      if (ret < 0)
          return -1;
-      }
       return 0;
    }
 #endif

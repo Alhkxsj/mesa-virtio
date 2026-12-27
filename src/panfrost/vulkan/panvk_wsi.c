@@ -326,10 +326,13 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
    if (result != VK_SUCCESS)
       return result;
 
+   const char *wl_dmabuf_fences_env = getenv("PANVK_VIRTIO_WAYLAND_DMABUF_FENCES");
+   const bool wl_dmabuf_fences =
+      !wl_dmabuf_fences_env || strcmp(wl_dmabuf_fences_env, "0") != 0;
    physical_device->wsi_device.export_present_fence =
       kcpu_fences && !is_virtio_kbase;
    physical_device->wsi_device.wayland_dma_buf_fences =
-      kcpu_fences && is_virtio_kbase;
+      kcpu_fences && is_virtio_kbase && wl_dmabuf_fences;
     if (panvk_physical_device_uses_kbase(physical_device))
       p_atomic_set(
          &physical_device->wsi_device.cached_sync_file_import_export_result,

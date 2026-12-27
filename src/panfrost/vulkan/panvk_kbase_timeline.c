@@ -47,6 +47,7 @@ struct panvk_kbase_timeline_sync {
       uint64_t value;
       uint32_t count;
       uint32_t queue_ids[3];
+      uint32_t queue_gens[3];
       uint64_t targets[3];
    } virtio_signals[16];
    uint32_t virtio_signal_idx;
@@ -147,6 +148,7 @@ static bool
 timeline_virtio_find_signal_locked(const struct panvk_kbase_timeline_sync *timeline,
                                    uint64_t value,
                                    uint32_t out_qids[3],
+                                   uint32_t out_gens[3],
                                    uint64_t out_targets[3],
                                    uint32_t *out_count)
 {
@@ -164,6 +166,7 @@ timeline_virtio_find_signal_locked(const struct panvk_kbase_timeline_sync *timel
    uint32_t cnt = timeline->virtio_signals[best].count;
    for (uint32_t j = 0; j < cnt; j++) {
       out_qids[j] = timeline->virtio_signals[best].queue_ids[j];
+      out_gens[j] = timeline->virtio_signals[best].queue_gens[j];
       out_targets[j] = timeline->virtio_signals[best].targets[j];
    }
    *out_count = cnt;
@@ -171,16 +174,21 @@ timeline_virtio_find_signal_locked(const struct panvk_kbase_timeline_sync *timel
 }
 
 static bool
-timeline_virtio_queues_done(struct panvk_device *dev,
+timeline_virtio_should_read_payload(struct panvk_device *dev,
                             const uint32_t qids[3],
+                            const uint32_t gens[3],
                             const uint64_t targets[3],
                             uint32_t count)
 {
+   bool pending = false;
    for (uint32_t i = 0; i < count; i++) {
-      if (kbase_kmod_virtio_queue_completed(dev->kmod.dev, qids[i]) < targets[i])
-         return false;
+      const uint64_t completed =
+         kbase_kmod_virtio_queue_completed(dev->kmod.dev, qids[i]);
+      if (kbase_kmod_virtio_queue_generation(dev->kmod.dev, qids[i]) != gens[i])
+         return true;
+      pending |= completed < targets[i];
    }
-   return true;
+   return !pending;
 }
 
 static void
@@ -473,12 +481,12 @@ timeline_get_value(struct vk_device *device, struct vk_sync *sync,
          mtx_unlock(&timeline->mutex);
          return VK_SUCCESS;
       }
-      uint32_t qids[3], cnt = 0;
+      uint32_t qids[3], gens[3], cnt = 0;
       uint64_t targets[3];
       if (kbase_kmod_virtio_host_awake(timeline->dev->kmod.dev) &&
           timeline_virtio_find_signal_locked(timeline, timeline->current_value + 1,
-                                             qids, targets, &cnt) &&
-          !timeline_virtio_queues_done(timeline->dev, qids, targets, cnt)) {
+                                             qids, gens, targets, &cnt) &&
+          !timeline_virtio_should_read_payload(timeline->dev, qids, gens, targets, cnt)) {
          *value = timeline->current_value;
          mtx_unlock(&timeline->mutex);
          return VK_SUCCESS;
@@ -553,12 +561,12 @@ timeline_wait(struct vk_device *device, struct vk_sync *sync,
             mtx_unlock(&timeline->mutex);
             return VK_SUCCESS;
          }
-         uint32_t qids[3], cnt = 0;
+         uint32_t qids[3], gens[3], cnt = 0;
          uint64_t targets[3];
          bool tracked = timeline_virtio_find_signal_locked(timeline, value,
-                                                           qids, targets, &cnt);
+                                                           qids, gens, targets, &cnt);
          if (tracked && kbase_kmod_virtio_host_awake(timeline->dev->kmod.dev) &&
-             !timeline_virtio_queues_done(timeline->dev, qids, targets, cnt)) {
+             !timeline_virtio_should_read_payload(timeline->dev, qids, gens, targets, cnt)) {
             mtx_unlock(&timeline->mutex);
             return VK_TIMEOUT;
          }
@@ -642,10 +650,11 @@ virtio_try_spin:
          timeline->payload_bo->bo &&
          (timeline->payload_bo->bo->flags & PAN_KMOD_BO_FLAG_IO_COHERENT);
       const void *payload_host = timeline->payload_bo ? timeline->payload_bo->addr.host : NULL;
-      uint32_t v_qids[3], v_cnt = 0;
+      uint32_t v_qids[3], v_gens[3], v_cnt = 0;
       uint64_t v_targets[3];
       bool v_tracked = is_virtio_wfe &&
-         timeline_virtio_find_signal_locked(timeline, value, v_qids, v_targets, &v_cnt);
+         timeline_virtio_find_signal_locked(timeline, value, v_qids, v_gens,
+                                            v_targets, &v_cnt);
       mtx_unlock(&timeline->mutex);
       if (is_virtio_wfe) {
          /* Zero-VM-exit shmem spin on the signaling queue's seqno (up to 600 us):
@@ -665,7 +674,7 @@ virtio_try_spin:
                uint64_t deadline_ticks = cur_ticks + (spin_ticks ? spin_ticks : 1ull);
                uint32_t iter = 0;
                while (cur_ticks < deadline_ticks) {
-                  if (timeline_virtio_queues_done(timeline->dev, v_qids, v_targets, v_cnt))
+                  if (timeline_virtio_should_read_payload(timeline->dev, v_qids, v_gens, v_targets, v_cnt))
                      break;
                   if (__atomic_load_n(&timeline->current_value, __ATOMIC_ACQUIRE) >= value ||
                       __atomic_load_n(&timeline->error, __ATOMIC_ACQUIRE) != VK_SUCCESS)
@@ -682,7 +691,7 @@ virtio_try_spin:
 #else
             uint32_t iter = 0;
             while (os_time_get_nano() < spin_limit) {
-               if (timeline_virtio_queues_done(timeline->dev, v_qids, v_targets, v_cnt))
+               if (timeline_virtio_should_read_payload(timeline->dev, v_qids, v_gens, v_targets, v_cnt))
                   break;
                if ((++iter & 15u) == 0 &&
                    !kbase_kmod_virtio_host_awake(timeline->dev->kmod.dev))
@@ -1286,6 +1295,8 @@ panvk_kbase_timeline_commit_signal(struct panvk_kbase_timeline_signal *signal,
             break;
          }
          timeline->virtio_signals[slot].queue_ids[i] = qid;
+         timeline->virtio_signals[slot].queue_gens[i] =
+            kbase_kmod_virtio_queue_generation(dev->kmod.dev, qid);
          timeline->virtio_signals[slot].targets[i] = targets[i];
       }
       if (all_ids) {

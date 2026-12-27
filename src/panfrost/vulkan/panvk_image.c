@@ -1551,10 +1551,16 @@ panvk_image_bind(struct panvk_device *dev,
       default:
          break;
       }
-      uint32_t stride = image->vk.extent.width * 4u;
-      (void)kbase_kmod_bind_scanout(mem->bo, image->vk.extent.width,
-                                    image->vk.extent.height, stride, fourcc,
-                                    image->vk.drm_format_mod);
+      if (fourcc) {
+         const struct panvk_physical_device *phys_dev =
+            to_panvk_physical_device(dev->vk.physical);
+         const unsigned arch = pan_arch(phys_dev->kmod.dev->props.gpu_id);
+         const uint32_t stride = pan_image_get_wsi_row_pitch(
+            PAN_IMAGE_FROM(arch, image, 0), PAN_IMAGE_PLANE_INDEX_FROM(arch, image, 0), 0);
+         (void)kbase_kmod_bind_scanout(mem->bo, image->vk.extent.width,
+                                       image->vk.extent.height, stride, fourcc,
+                                       image->vk.drm_format_mod);
+      }
    }
 #endif
 

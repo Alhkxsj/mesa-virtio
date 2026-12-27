@@ -270,10 +270,14 @@ get_device_heaps(struct panvk_physical_device *device,
       /* On virtio-kbase, split GPU-only Host VRAM (Heap 0, Host Mali
        * KBASE_IOCTL_MEM_ALLOC in MTK SLC Group 6, optionally capped by Host
        * vram_size) from the fixed-size Guest/Host shared Arena aperture
-       * (Heap 1, e.g. 256 MiB).  Keeping DEVICE_LOCAL exclusively on Heap 0
-       * makes Zink/Vulkan treat the GPU like discrete VRAM (resizable_bar =
-       * false), routing textures, FBOs, depth buffers, and big buffers off the
-       * shared Arena so desktop + heavy games never hit ENOSPC. */
+       * (Heap 1, e.g. 256-1024 MiB, unified LPDDR5X).
+       *
+       * Exposing Heap 1 as a small DEVICE_LOCAL BAR (while keeping Type 0
+       * DEVICE_LOCAL-only on Heap 0 first, and Heap 1 < 0.9 * Heap 0 so
+       * Zink keeps resizable_bar = false) routes textures/FBOs/depth buffers
+       * to Heap 0 (0 bytes of Arena) while allowing Zink/Vulkan VBOs/UBOs/IBOs
+       * to map directly in Heap 1 without staging copies or ALL_COMMANDS
+       * pipeline barriers. */
       device->memory.heap_count = 2;
       device->memory.heaps[0] = (VkMemoryHeap){
          .size = vram_size ? vram_size : MAX2(heap_size, 2ull << 30),
@@ -281,7 +285,7 @@ get_device_heaps(struct panvk_physical_device *device,
       };
       device->memory.heaps[1] = (VkMemoryHeap){
          .size = arena_size,
-         .flags = 0,
+         .flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
       };
    } else {
       device->memory.heap_count = 1;
@@ -293,7 +297,11 @@ get_device_heaps(struct panvk_physical_device *device,
 
    const uint32_t hv_heap_idx = (device->memory.heap_count > 1) ? 1u : 0u;
    const VkMemoryPropertyFlags hv_dev_local =
-      (device->memory.heap_count > 1) ? 0u : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+   const bool hv_io_coherent =
+      device->kmod.dev->props.is_io_coherent ||
+      (is_virtio &&
+       (device->kmod.dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_IO_COHERENT));
 
    device->memory.type_count = 0;
 
@@ -306,10 +314,10 @@ get_device_heaps(struct panvk_physical_device *device,
       .heapIndex = 0,
    };
 
-   if (device->kmod.dev->props.is_io_coherent) {
+   if (hv_io_coherent) {
       assert(device->memory.type_count < ARRAY_SIZE(device->memory.types));
-      /* If the device is coherent, we just have one memory type that's both
-       * host-cached and host-coherent. */
+      /* If the host-visible aperture is hardware IO-coherent (e.g. ACE-Lite
+       * Arena on virtio-kbase), advertise HOST_CACHED | HOST_COHERENT first. */
       device->memory.types[device->memory.type_count++] = (VkMemoryType) {
          .propertyFlags = hv_dev_local |
                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
