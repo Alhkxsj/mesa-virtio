@@ -14,3 +14,5 @@
 .claude/compact-memory/
 .claude/settings.local.json
 src/panfrost/vulkan/tests/.claude/
+dist/
+build-guest/

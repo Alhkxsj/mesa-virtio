@@ -1,0 +1,160 @@
+# Maintainer: Alhkxsj <fan343908@qq.com>
+# Build natively on Alpine Linux aarch64 (musl):
+#   abuild -r
+pkgname=virtio-kbase-guest
+pkgver=26.3.0
+pkgrel=0
+pkgdesc="Mali virtio-kbase PanVK Vulkan ICD and Zink OpenGL guest drivers (musl)"
+url="https://github.com/Alhkxsj/mesa-virtio"
+arch="aarch64"
+license="MIT"
+depends="libdrm wayland-libs-client libx11 libxcb libglvnd zstd-libs zlib expat"
+makedepends="
+	bison
+	clang-dev
+	elfutils-dev
+	expat-dev
+	flex
+	git
+	glslang-dev
+	libdrm-dev
+	libglvnd-dev
+	libx11-dev
+	libxcb-dev
+	libxdamage-dev
+	libxext-dev
+	libxfixes-dev
+	libxrandr-dev
+	libxshmfence-dev
+	libxxf86vm-dev
+	llvm-dev
+	meson
+	ninja
+	py3-mako
+	py3-packaging
+	py3-yaml
+	spirv-llvm-translator-dev
+	spirv-tools-dev
+	wayland-dev
+	wayland-protocols
+	xorgproto
+	zlib-dev
+	zstd-dev
+"
+options="!check"
+_branch="main"
+
+fetch() {
+	mkdir -p "$srcdir"
+	if [ ! -d "$srcdir/mesa-virtio/.git" ]; then
+		git clone --depth 1 --branch "$_branch" "$url.git" "$srcdir/mesa-virtio"
+	fi
+}
+
+unpack() {
+	fetch
+}
+
+build() {
+	cd "$srcdir/mesa-virtio"
+	meson setup build-panvk \
+		--buildtype=release \
+		--prefix=/opt/virtio-kbase \
+		--libdir=lib \
+		-Dvulkan-drivers=panfrost \
+		-Dpanfrost-kmds=kbase \
+		-Dpanfrost-virtio=true \
+		-Dgallium-drivers= \
+		-Degl=disabled \
+		-Dglx=disabled \
+		-Dgbm=disabled \
+		-Dopengl=false \
+		-Ddisplay-info=disabled \
+		-Dplatforms=wayland,x11 \
+		-Dbuild-tests=false
+	ninja -C build-panvk src/panfrost/vulkan/libvulkan_panfrost.so
+
+	meson setup build-zink \
+		--buildtype=release \
+		--prefix=/opt/virtio-kbase/zink \
+		--libdir=lib \
+		-Dvulkan-drivers= \
+		-Dgallium-drivers=zink \
+		-Dllvm=disabled \
+		-Ddraw-use-llvm=false \
+		-Degl=enabled \
+		-Dglx=dri \
+		-Dgbm=enabled \
+		-Dglvnd=enabled \
+		-Dopengl=true \
+		-Dgles2=enabled \
+		-Ddisplay-info=disabled \
+		-Dplatforms=wayland,x11 \
+		-Dbuild-tests=false
+	ninja -C build-zink
+}
+
+package() {
+	cd "$srcdir/mesa-virtio"
+	install -dm755 "$pkgdir/opt/virtio-kbase/lib" \
+		"$pkgdir/etc/vulkan/icd.d" \
+		"$pkgdir/etc/profile.d"
+	install -m755 build-panvk/src/panfrost/vulkan/libvulkan_panfrost.so \
+		"$pkgdir/opt/virtio-kbase/lib/libvulkan_panfrost.so"
+	DESTDIR="$pkgdir" meson install -C build-zink --no-rebuild
+	rm -rf "$pkgdir/opt/virtio-kbase/zink/share/vulkan" \
+		"$pkgdir/opt/virtio-kbase/zink/include" \
+		"$pkgdir/opt/virtio-kbase/zink/lib/pkgconfig"
+
+	cat > "$pkgdir/etc/vulkan/icd.d/panfrost_icd.aarch64.json" <<-'EOF'
+	{
+	    "ICD": {
+	        "api_version": "1.4.341",
+	        "library_path": "/opt/virtio-kbase/lib/libvulkan_panfrost.so"
+	    },
+	    "file_format_version": "1.0.0"
+	}
+	EOF
+
+	if [ -f "$pkgdir/opt/virtio-kbase/zink/share/glvnd/egl_vendor.d/50_mesa.json" ]; then
+		cat > "$pkgdir/opt/virtio-kbase/zink/share/glvnd/egl_vendor.d/50_mesa.json" <<-'EOF'
+		{
+		    "file_format_version" : "1.0.0",
+		    "ICD" : {
+		        "library_path" : "/opt/virtio-kbase/zink/lib/libEGL_mesa.so.0"
+		    }
+		}
+		EOF
+	fi
+
+	cat > "$pkgdir/etc/profile.d/virtio-kbase.sh" <<-'EOF'
+	_vkbase_detect() {
+	  for d in /sys/bus/pci/devices/*; do
+	    [ -r "$d/vendor" ] || continue
+	    [ "$(cat "$d/vendor")" = "0x1af4" ] || continue
+	    [ "$(cat "$d/device")" = "0x1050" ] || continue
+	    bar4=$(sed -n '5p' "$d/resource" 2>/dev/null || true)
+	    set -- $bar4
+	    if [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
+	      size=$(( ($2 - $1) + 1 ))
+	      if [ "$size" -ge 67108864 ]; then
+	        return 0
+	      fi
+	    fi
+	  done
+	  return 1
+	}
+	if _vkbase_detect; then
+	  export VK_ICD_FILENAMES=/etc/vulkan/icd.d/panfrost_icd.aarch64.json
+	  export MESA_SHADER_CACHE_DIR="/tmp/mesa-shader-cache-$(id -u)"
+	  mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
+	  export MESA_LOADER_DRIVER_OVERRIDE=zink
+	  export ZINK_DESCRIPTORS=lazy
+	  export LD_LIBRARY_PATH="/opt/virtio-kbase/zink/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+	  export LIBGL_DRIVERS_PATH=/opt/virtio-kbase/zink/lib/dri
+	  export GBM_BACKENDS_PATH=/opt/virtio-kbase/zink/lib/gbm
+	  export __EGL_VENDOR_LIBRARY_FILENAMES=/opt/virtio-kbase/zink/share/glvnd/egl_vendor.d/50_mesa.json
+	fi
+	unset -f _vkbase_detect
+	EOF
+}

@@ -1,0 +1,31 @@
+# Maintainer: Alhkxsj <fan343908@qq.com>
+pkgname=virtio-kbase-guest
+pkgver=26.3.0
+pkgrel=1
+pkgdesc="Mali virtio-kbase PanVK Vulkan ICD and Zink OpenGL guest drivers for GZVM"
+arch=('aarch64')
+url="https://github.com/Alhkxsj/mesa-virtio"
+license=('MIT')
+depends=('glibc' 'libdrm' 'wayland' 'libx11' 'libxcb' 'libglvnd' 'zstd' 'zlib' 'expat' 'libelf')
+makedepends=('git' 'meson' 'ninja' 'python-mako' 'python-yaml' 'python-packaging' 'bison' 'flex'
+             'glslang' 'spirv-tools' 'llvm' 'clang' 'wayland-protocols' 'xorgproto' 'libxrandr' 'libxshmfence')
+source=("git+https://github.com/Alhkxsj/mesa-virtio.git#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$srcdir/mesa-virtio"
+  printf "%s.r%s.%s" "$(tr -d '[:space:]' < VERSION | tr '-' '.')" \
+    "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd "$srcdir/mesa-virtio"
+  ./build-guest.sh --build-only -j"$(nproc)"
+}
+
+package() {
+  cd "$srcdir/mesa-virtio"
+  ./build-guest.sh --tarball --out "$srcdir/tmp-out" >/dev/null
+  cp -a build-guest/stage-root/opt "$pkgdir/"
+  cp -a build-guest/stage-root/etc "$pkgdir/"
+}
