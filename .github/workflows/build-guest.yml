@@ -1,0 +1,43 @@
+name: Build Guest Mesa (ARM64)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guest-mesa:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Install ARM64 build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y \
+            build-essential ninja-build pkg-config bison flex python3-venv \
+            glslang-tools spirv-tools libclc-19-dev llvm-19-dev libclang-19-dev \
+            libllvmspirvlib-19-dev libdrm-dev libelf-dev libexpat1-dev zlib1g-dev libzstd-dev \
+            libwayland-dev wayland-protocols libwayland-egl-backend-dev \
+            libx11-dev libx11-xcb-dev libxcb-dri3-dev libxcb-present-dev libxcb-shm0-dev \
+            libxcb-randr0-dev libxrandr-dev libxshmfence-dev libxxf86vm-dev libxext-dev \
+            libxfixes-dev x11proto-dev libglvnd-dev dpkg-dev zstd
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install "meson>=1.5,<2" mako pyyaml packaging
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Build & package multi-distro Guest Additions
+        run: bash ./build-guest.sh --all --out "$GITHUB_WORKSPACE/dist"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: virtio-kbase-guest-drivers
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
