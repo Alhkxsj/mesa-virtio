@@ -1478,7 +1478,18 @@ kbase_virtio_queue_wait(struct kbase_virtio_dev *vdev,
    /* 1b) Zero-VM-exit userspace spin when Host worker is mirroring queue_seqno
     *     in real time (<1 us latency for typical 20-300 us frames, zero ioctls). */
    if (timeout_ns > 0 && sh && (vdev->caps & VKBASE_CAP_FAST_RING)) {
-      uint64_t spin_ns = MIN2(timeout_ns, 600000ull);
+      static int64_t cached_spin_ns = -1;
+      if (cached_spin_ns < 0) {
+         uint64_t v = 600000ull;
+         const char *env = getenv("VKBASE_GUEST_SPIN_US");
+         if (env && *env) {
+            unsigned long us = strtoul(env, NULL, 0);
+            if (us <= 4000ul)
+               v = (uint64_t)us * 1000ull;
+         }
+         cached_spin_ns = (int64_t)v;
+      }
+      uint64_t spin_ns = MIN2(timeout_ns, (uint64_t)cached_spin_ns);
       uint64_t frq = virtio_cntfrq();
       uint64_t spin_start = frq ? virtio_cntvct() : virtio_monotonic_ns();
       uint64_t spin_ticks = frq
