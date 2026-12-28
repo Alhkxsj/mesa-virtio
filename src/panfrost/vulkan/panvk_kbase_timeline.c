@@ -470,6 +470,8 @@ timeline_get_value(struct vk_device *device, struct vk_sync *sync,
       kbase_kmod_dev_virtio(timeline->dev->kmod.dev) != NULL;
 
    if (is_virtio) {
+      if (kbase_kmod_virtio_context_status(timeline->dev->kmod.dev))
+         return VK_ERROR_DEVICE_LOST;
       mtx_lock(&timeline->mutex);
       if (timeline->error != VK_SUCCESS) {
          VkResult err = timeline->error;
@@ -550,6 +552,8 @@ timeline_wait(struct vk_device *device, struct vk_sync *sync,
     * EVENT_READ/EVENT_IO roundtrip; on native kbase, read coherent payload. */
    uint64_t payload = 0;
    if (is_virtio) {
+      if (kbase_kmod_virtio_context_status(timeline->dev->kmod.dev))
+         return VK_ERROR_DEVICE_LOST;
       if (non_blocking) {
          mtx_lock(&timeline->mutex);
          if (timeline->error != VK_SUCCESS) {
@@ -826,6 +830,10 @@ virtio_try_spin:
    }
    VkResult result = VK_TIMEOUT;
    for (;;) {
+      if (is_virtio && kbase_kmod_virtio_context_status(timeline->dev->kmod.dev)) {
+         result = VK_ERROR_DEVICE_LOST;
+         break;
+      }
       if (timeline->error != VK_SUCCESS) {
          result = timeline->error;
          break;
@@ -841,7 +849,7 @@ virtio_try_spin:
             u_cnd_monotonic_broadcast(&timeline->cond);
          goto virtio_try_spin;
       }
-      if (abs_timeout_ns == UINT64_MAX) {
+      if (!is_virtio && abs_timeout_ns == UINT64_MAX) {
          u_cnd_monotonic_wait(&timeline->cond, &timeline->mutex);
          continue;
       }
@@ -853,21 +861,16 @@ virtio_try_spin:
       }
 
       uint64_t wait_until = abs_timeout_ns;
+      if (is_virtio && wait_until - now > 50000000ull)
+         wait_until = now + 50000000ull;
       if (wait_until > (uint64_t)INT64_MAX)
          wait_until = (uint64_t)INT64_MAX;
       struct timespec abs_ts;
       timespec_from_nsec(&abs_ts, wait_until);
       int ret = u_cnd_monotonic_timedwait(&timeline->cond, &timeline->mutex,
                                           &abs_ts);
-      if (ret == thrd_timedout) {
-         if (timeline->error != VK_SUCCESS)
-            result = timeline->error;
-         else if (timeline_wait_ready(timeline, value, pending))
-            result = VK_SUCCESS;
-         else if (os_time_get_nano() >= abs_timeout_ns)
-            result = VK_TIMEOUT;
-         else
-            continue;
+      if (ret != thrd_success && ret != thrd_timedout) {
+         result = VK_ERROR_DEVICE_LOST;
          break;
       }
    }
