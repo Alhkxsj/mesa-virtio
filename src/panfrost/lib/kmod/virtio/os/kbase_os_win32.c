@@ -227,7 +227,7 @@ win32_open_device(const void *native_handle, struct kbase_os_device **out_dev)
 
 fail:
    if (dev->h_paging_queue) {
-      D3DKMT_DESTROYPAGINGQUEUE dpq = { .hPagingQueue = dev->h_paging_queue };
+      D3DDDI_DESTROYPAGINGQUEUE dpq = { .hPagingQueue = dev->h_paging_queue };
       D3DKMTDestroyPagingQueue(&dpq);
    }
    if (dev->h_device) {
@@ -249,7 +249,7 @@ win32_close_device(struct kbase_os_device *dev)
    if (!dev)
       return;
    if (dev->h_paging_queue) {
-      D3DKMT_DESTROYPAGINGQUEUE dpq = { .hPagingQueue = dev->h_paging_queue };
+      D3DDDI_DESTROYPAGINGQUEUE dpq = { .hPagingQueue = dev->h_paging_queue };
       D3DKMTDestroyPagingQueue(&dpq);
    }
    if (dev->h_device) {
@@ -535,7 +535,7 @@ win32_bo_alloc_shared(struct kbase_os_device *dev, uint64_t size,
    bo->size = aligned;
 
    struct vkb_bo_query_pkt q = {0};
-   ret = win32_query_bo(dev, bo->h_allocation, &q);
+   int ret = win32_query_bo(dev, bo->h_allocation, &q);
    if (ret < 0 || !q.gpu_va || !q.res_id) {
       D3DKMT_DESTROYALLOCATION2 da = { .hDevice = dev->h_device, .hResource = bo->h_resource };
       D3DKMTDestroyAllocation2(&da);
@@ -627,7 +627,7 @@ win32_bo_import_native(struct kbase_os_device *dev, const void *native_handle,
    bo->kind = VKB_ALLOC_SHARED_DMAHEAP;
 
    struct vkb_bo_query_pkt q = {0};
-   ret = win32_query_bo(dev, bo->h_allocation, &q);
+   int ret = win32_query_bo(dev, bo->h_allocation, &q);
    if (ret < 0 || !q.gpu_va || !q.res_id) {
       D3DKMT_DESTROYALLOCATION2 da = { .hDevice = dev->h_device, .hResource = bo->h_resource };
       D3DKMTDestroyAllocation2(&da);

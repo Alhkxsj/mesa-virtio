@@ -75,6 +75,6 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=arm64 -host_arch=x64 -winsdk=10.0.26100.0'
           $outDir = Join-Path $env:RUNNER_TEMP "win-arm64-kbase"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-          cl /nologo /std:c11 /W3 /WX /O2 /MD /c /D_ARM64_ /DARM64 /D_WIN64 /D_WIN32_WINNT=0x0A00 /Iinclude /Isrc /Isrc/c11/impl /Isrc/panfrost/lib/kmod/virtio /Isrc/panfrost/lib/kmod/virtio/os "/Fo$outDir\" src/panfrost/lib/kmod/virtio/os/kbase_os_win32.c src/panfrost/lib/kmod/virtio/kbase_virtio_win32.c src/c11/impl/threads_win32.c
+          cl /nologo /std:c11 /W3 /WX /O2 /MD /c /D_ARM64_ /DARM64 /D_WIN64 /D_WIN32_WINNT=0x0A00 /DHAVE_STRUCT_TIMESPEC /Iinclude /Isrc /Isrc/c11/impl /Isrc/panfrost/lib/kmod/virtio /Isrc/panfrost/lib/kmod/virtio/os "/Fo$outDir\" src/panfrost/lib/kmod/virtio/os/kbase_os_win32.c src/panfrost/lib/kmod/virtio/kbase_virtio_win32.c src/c11/impl/threads_win32.c
           lib /nologo "/OUT:$outDir\kbase_virtio_win32.lib" "$outDir\kbase_os_win32.obj" "$outDir\kbase_virtio_win32.obj" "$outDir\threads_win32.obj"
           Get-ChildItem $outDir
