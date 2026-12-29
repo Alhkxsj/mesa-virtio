@@ -330,9 +330,9 @@ enum pan_bi_varying_name {
 PRAGMA_DIAGNOSTIC_PUSH
 PRAGMA_DIAGNOSTIC_ERROR(-Wpadded)
 struct pan_bi_var_special_flags {
-   enum pan_bi_varying_name name : 2;
-   enum pan_bi_sample_loc sample_loc : 2;
-   unsigned _pad : 28;
+   unsigned name       : 2;
+   unsigned sample_loc : 2;
+   unsigned _pad       : 28;
 };
 PRAGMA_DIAGNOSTIC_POP
 static_assert(sizeof(struct pan_bi_var_special_flags) == 4, "Must fit in uint32_t");

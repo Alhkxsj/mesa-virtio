@@ -63,11 +63,11 @@ enum pan_preload_resource_table {
 };
 
 struct pan_preload_surface {
-   gl_frag_result loc              : 4;
-   nir_alu_type type               : 8;
-   enum mali_texture_dimension dim : 3;
-   bool array                      : 1;
-   unsigned samples                : 5;
+   unsigned loc     : 4;
+   unsigned type    : 8;
+   unsigned dim     : 3;
+   unsigned array   : 1;
+   unsigned samples : 5;
 };
 
 struct pan_preload_shader_key {
@@ -85,10 +85,10 @@ struct pan_preload_shader_data {
 struct pan_preload_rsd_key {
    struct {
       enum pipe_format format;
-      nir_alu_type type               : 8;
-      unsigned samples                : 5;
-      enum mali_texture_dimension dim : 3;
-      bool array                      : 1;
+      unsigned type    : 8;
+      unsigned samples : 5;
+      unsigned dim     : 3;
+      unsigned array   : 1;
    } rts[8], z, s;
 };
 

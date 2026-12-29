@@ -242,14 +242,14 @@ enum pan_varying_section {
 
 struct pan_varying_slot {
    /* GLSL/SPIR-V location of the varying slot */
-   gl_varying_slot location : 7;
+   unsigned location : 7;
 
    /* Format of the varying slot in memory
     * (really nir_alu_type, but the compiler screams at you if you don't lie) */
    unsigned alu_type : 8;
    unsigned ncomps : 3;
 
-   enum pan_varying_section section : 2;
+   unsigned section : 2;
 
    /* Offset of the varying slot in the specified section of the varying
     * buffer.  For special VS outputs (see PAN_ATTRIB_VARYING_BITS), this is

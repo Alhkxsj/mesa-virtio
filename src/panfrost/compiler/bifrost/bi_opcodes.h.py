@@ -61,9 +61,9 @@ enum bi_size {
 struct bi_op_props {
         const char *name;
 
-        enum bifrost_message_type message : 4;
-        enum bi_size size : 3;
-        enum bi_sr_count sr_count : 3;
+        enum bifrost_message_type message : 5;
+        enum bi_size size : 4;
+        enum bi_sr_count sr_count : 4;
         bool sr_read : 1;
         bool sr_write : 1;
         bool last : 1;

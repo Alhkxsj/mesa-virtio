@@ -493,22 +493,22 @@ struct bifrost_texture_operation {
           */
          unsigned sampler_index_or_mode : 4;
          unsigned index                 : 7;
-         bool immediate_indices         : 1;
-         enum bifrost_tex_op op         : 3;
+         unsigned immediate_indices     : 1;
+         unsigned op                    : 3;
 
          /* If set for TEX/FETCH, loads texel offsets and multisample index from
           * a staging register containing offset_x:offset_y:offset_z:ms_index
           * packed 8:8:8:8. Offsets must be in [-31, +31]. If set for
           * GRDESC(_DER), disable LOD bias. */
-         bool offset_or_bias_disable : 1;
+         unsigned offset_or_bias_disable : 1;
 
          /* If set for TEX/FETCH, loads fp32 shadow comparison value from a
           * staging register. Implies fetch_component = gather4_r. If set for
           * GRDESC(_DER), disables LOD clamping. */
-         bool shadow_or_clamp_disable : 1;
+         unsigned shadow_or_clamp_disable : 1;
 
          /* If set, loads an uint32 array index from a staging register. */
-         bool array : 1;
+         unsigned array : 1;
 
          /* Texture dimension, or 0 for a cubemap */
          unsigned dimension : 2;
@@ -521,7 +521,7 @@ struct bifrost_texture_operation {
          unsigned zero : 1;
 
          /* Register format for the result */
-         enum bifrost_texture_format_full format : 4;
+         unsigned format : 4;
 
          /* Write mask for the result */
          unsigned mask : 4;
@@ -530,6 +530,8 @@ struct bifrost_texture_operation {
       uint32_t packed;
    };
 } __attribute__((packed));
+
+static_assert(sizeof(struct bifrost_texture_operation) == 4, "bifrost_texture_operation");
 
 struct bifrost_dual_texture_operation {
    unsigned primary_sampler_index   : 2;
@@ -546,11 +548,11 @@ struct bifrost_dual_texture_operation {
    unsigned secondary_register : 6;
 
    /* Format/mask for each texture */
-   enum bifrost_texture_format secondary_format : 3;
-   unsigned secondary_mask                      : 4;
+   unsigned secondary_format : 3;
+   unsigned secondary_mask   : 4;
 
-   enum bifrost_texture_format primary_format : 3;
-   unsigned primary_mask                      : 4;
+   unsigned primary_format : 3;
+   unsigned primary_mask   : 4;
 } __attribute__((packed));
 
 static inline uint32_t
