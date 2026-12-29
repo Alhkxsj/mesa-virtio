@@ -420,8 +420,8 @@ panfrost_resource_from_handle(struct pipe_screen *pscreen,
 
 #ifdef _WIN32
    rsc->owns_label = false;
-   if (whandle->type == WINSYS_HANDLE_TYPE_WIN32_HANDLE && whandle->com_obj)
-      rsc->bo = panfrost_bo_import_surface(dev, whandle->com_obj);
+   if (whandle->type == WINSYS_HANDLE_TYPE_WIN32_HANDLE)
+      rsc->bo = panfrost_bo_import_surface(dev, whandle);
    int ret = !rsc->bo || rsc->plane.layout.data_size_B > rsc->bo->kmod_bo->size;
    if (!ret)
       pan_crc_state_set_ptr(&rsc->crc_state, &rsc->bo->ptr);

@@ -14,6 +14,7 @@
 
 #ifdef _WIN32
 struct vkb_surface_pkt;
+struct pan_kmod_bo *kbase_import_nt(struct pan_kmod_dev *base, void *handle);
 struct pan_kmod_bo *kbase_import_surface(struct pan_kmod_dev *base,
                                          const struct vkb_surface_pkt *surface);
 #endif

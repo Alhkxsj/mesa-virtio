@@ -35,6 +35,7 @@
 
 #include "util/u_debug.h"
 #include "stw_st.h"
+#include "stw_winsys.h"
 
 
 struct pipe_resource;
@@ -127,6 +128,7 @@ struct stw_framebuffer
    HANDLE hSharedSurface;
    struct stw_shared_surface *shared_surface;
 
+   struct stw_present_state present_state;
    struct stw_winsys_framebuffer *winsys_framebuffer;
 
    /* For WGL_EXT_swap_control */

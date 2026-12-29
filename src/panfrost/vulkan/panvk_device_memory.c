@@ -10,6 +10,9 @@
 #include "panvk_android.h"
 #include "panvk_device.h"
 #include "panvk_device_memory.h"
+#ifdef _WIN32
+#include "kmod/kbase_kmod.h"
+#endif
 #include "panvk_entrypoints.h"
 
 #include "pan_props.h"
@@ -95,6 +98,19 @@ panvk_AllocateMemory(VkDevice _device,
    if (fd_info && !fd_info->handleType)
       fd_info = NULL;
 
+#ifdef _WIN32
+   const VkImportMemoryWin32HandleInfoKHR *nt =
+      vk_find_struct_const(pAllocateInfo->pNext, IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR);
+   if (nt && nt->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT) {
+      mem->bo = kbase_import_nt(device->kmod.dev, nt->handle);
+      if (!mem->bo || pan_kmod_bo_size(mem->bo) < pAllocateInfo->allocationSize) {
+         if (mem->bo)
+            pan_kmod_bo_put(mem->bo);
+         result = panvk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+         goto err_destroy_mem;
+      }
+   } else
+#endif
    if (fd_info) {
       assert(
          fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||

@@ -116,11 +116,6 @@ kbase_env_flag(const char *name)
 enum panvk_kbase_wsi_mode
 panvk_kbase_wsi_mode(void)
 {
-#ifdef _WIN32
-   /* Phase 2: headless/compute/offscreen on Windows ARM64.
-    * Phase 3 enables native Win32 zero-copy WSI swapchain. */
-   return PANVK_KBASE_WSI_DISABLED;
-#endif
    /* Native dma-heap WSI is the default so physical-device WSI entry points
     * always stay in lock-step with the VK_KHR_surface extensions advertised at
     * instance level.  PANVK_KBASE_WSI_NATIVE=1 takes precedence over

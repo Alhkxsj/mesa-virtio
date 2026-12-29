@@ -225,6 +225,9 @@ static const struct vk_instance_extension_table panvk_instance_extensions = {
 
 #ifdef HAVE_PAN_KMOD_KBASE
 static const struct vk_instance_extension_table panvk_kbase_instance_extensions = {
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+   .KHR_win32_surface = true,
+#endif
    .KHR_device_group_creation = true,
    .KHR_get_physical_device_properties2 = true,
    .KHR_external_memory_capabilities = true,

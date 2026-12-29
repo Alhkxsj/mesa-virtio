@@ -381,6 +381,10 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
    physical_device->wsi_device.can_present_on_device =
       panvk_can_present_on_device;
 
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+   physical_device->wsi_device.win32.shared_d3d11 = is_virtio_kbase;
+   physical_device->wsi_device.wait_present_before_queue = true;
+#endif
    physical_device->vk.wsi_device = &physical_device->wsi_device;
 
    return VK_SUCCESS;

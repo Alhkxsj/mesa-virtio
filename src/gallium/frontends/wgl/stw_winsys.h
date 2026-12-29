@@ -67,6 +67,11 @@ struct stw_winsys_framebuffer
                   int latency);
 };
 
+struct stw_present_state {
+   void *data;
+   void (*destroy)(void *);
+};
+
 struct stw_winsys
 {
    struct pipe_screen *
@@ -80,7 +85,7 @@ struct stw_winsys
    (*present)( struct pipe_screen *screen,
                struct pipe_context *context,
                struct pipe_resource *res,
-               HDC hDC );
+               HDC hDC, struct stw_present_state *state );
 
    /**
     * Locally unique identifier (LUID) of the graphics adapter.

@@ -115,6 +115,9 @@ stw_framebuffer_release_locked(struct stw_framebuffer *fb,
       stw_dev->stw_winsys->shared_surface_close(stw_dev->screen,
                                                 fb->shared_surface);
 
+   if (fb->present_state.destroy)
+      fb->present_state.destroy(fb->present_state.data);
+
    if (fb->winsys_framebuffer)
       fb->winsys_framebuffer->destroy(fb->winsys_framebuffer, st ? st->pipe : NULL);
 
@@ -630,7 +633,7 @@ DrvPresentBuffers(HDC hdc, LPPRESENTBUFFERS data)
                                       data->ullPresentToken);
       }
       else {
-         stw_dev->stw_winsys->present( screen, pipe, res, hdc );
+         stw_dev->stw_winsys->present(screen, pipe, res, hdc, &fb->present_state);
       }
    }
 
@@ -685,7 +688,7 @@ stw_framebuffer_present_locked(HDC hdc,
       struct stw_context *ctx = stw_current_context();
       struct pipe_context *pipe = ctx ? ctx->st->pipe : NULL;
 
-      stw_dev->stw_winsys->present( screen, pipe, res, hdc );
+      stw_dev->stw_winsys->present(screen, pipe, res, hdc, &fb->present_state);
 
       stw_framebuffer_update(fb);
       stw_notify_current_locked(fb);

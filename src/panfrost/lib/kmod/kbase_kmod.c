@@ -1530,6 +1530,34 @@ kbase_import_surface(struct pan_kmod_dev *base, const struct vkb_surface_pkt *su
    simple_mtx_unlock(&base->handle_to_bo.lock);
    return &bo->base;
 }
+
+struct pan_kmod_bo *
+kbase_import_nt(struct pan_kmod_dev *base, void *handle)
+{
+   struct kbase_virtio_dev *vdev = kbase_kmod_dev_virtio(base);
+   if (!vdev || !handle)
+      return NULL;
+   struct vkb_surface_pkt surface = {0};
+   uint32_t gem = kbase_virtio_open_nt(vdev, handle, &surface);
+   if (!gem)
+      return NULL;
+   struct pan_kmod_bo *out = kbase_import_surface(base, &surface);
+   if (!out) {
+      kbase_virtio_free_dma_heap_shared(vdev, gem, 0);
+      return NULL;
+   }
+   struct kbase_kmod_dev *dev = container_of(base, struct kbase_kmod_dev, base);
+   struct kbase_kmod_bo *bo = container_of(out, struct kbase_kmod_bo, base);
+   struct pan_kmod_bo **slot = util_sparse_array_get(&dev->prime_to_bo, gem);
+   if (!slot) {
+      pan_kmod_bo_put(out);
+      kbase_virtio_free_dma_heap_shared(vdev, gem, 0);
+      return NULL;
+   }
+   *slot = out;
+   bo->virtio_gem_handle = gem;
+   return out;
+}
 #endif
 
 static struct pan_kmod_bo *

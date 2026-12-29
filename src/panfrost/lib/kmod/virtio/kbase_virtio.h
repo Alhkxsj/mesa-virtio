@@ -114,6 +114,12 @@ int kbase_virtio_alloc_host_visible(struct kbase_virtio_dev *vdev,
                                     void **out_cpu_ptr,
                                     uint64_t *out_gpu_va);
 
+#ifdef _WIN32
+struct vkb_surface_pkt;
+uint32_t kbase_virtio_open_nt(struct kbase_virtio_dev *vdev, void *handle,
+                              struct vkb_surface_pkt *surface);
+#endif
+
 int kbase_virtio_alloc_dma_heap_shared(struct kbase_virtio_dev *vdev,
                                        uint64_t size,
                                        uint32_t *out_gem_handle,

@@ -152,6 +152,7 @@ struct wsi_device {
    } x11;
 
    struct {
+      bool shared_d3d11;
       void *(*get_d3d12_command_queue)(VkDevice device);
       /* Needs to be per VkDevice, not VkPhysicalDevice, depends on queue config */
       bool (*requires_blits)(VkDevice device);

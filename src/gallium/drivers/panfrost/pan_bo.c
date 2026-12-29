@@ -11,6 +11,7 @@
 #endif
 
 #include "pan_bo.h"
+#include "frontend/winsys_handle.h"
 #include "pan_device.h"
 #include "pan_trace.h"
 #include "pan_util.h"
@@ -531,8 +532,11 @@ panfrost_bo_import_common(struct panfrost_device *dev, int fd, const void *surfa
    simple_mtx_lock(&dev->bo_map_lock);
    /* Import via pan_kmod_bo_import - it handles drmPrimeFDToHandle internally */
 #if defined(_WIN32) && defined(HAVE_PAN_KMOD_KBASE)
-   if (surface)
-      kmod_bo = kbase_import_surface(dev->kmod.dev, surface);
+   if (surface) {
+      const struct winsys_handle *wh = surface;
+      kmod_bo = wh->handle ? kbase_import_nt(dev->kmod.dev, wh->handle) :
+                             kbase_import_surface(dev->kmod.dev, wh->com_obj);
+   }
    else
 #endif
       kmod_bo = pan_kmod_bo_import(dev->kmod.dev, fd);

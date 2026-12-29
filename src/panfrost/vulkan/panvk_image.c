@@ -510,6 +510,9 @@ panvk_image_init_layouts(struct panvk_image *image,
    const struct pan_mod_handler *mod_handler =
       pan_mod_get_handler(arch, image->vk.drm_format_mod);
    const bool should_checksum =
+#ifdef _WIN32
+      !wsi_info &&
+#endif
       arch >= 10 && panvk_should_checksum(image, pCreateInfo, arch);
    image->crc_safe_external = should_checksum && wsi_info != NULL;
 
@@ -559,6 +562,10 @@ panvk_image_init_layouts(struct panvk_image *image,
    struct pan_image_layout_constraints plane_layout = {
       .offset_B = 0,
    };
+#ifdef _WIN32
+   if (wsi_info && wsi_info->scanout)
+      plane_layout.wsi_row_pitch_B = ALIGN_POT(pCreateInfo->extent.width * 4, 256);
+#endif
    for (uint8_t plane = 0; plane < image->plane_count; plane++) {
       if (explicit_info) {
          plane_layout = (struct pan_image_layout_constraints){

@@ -65,6 +65,9 @@
 
 #ifdef GALLIUM_PANFROST
 #include "panfrost/pan_public.h"
+#include "vulkan/wsi/vkb_dxgi.h"
+#include "frontend/winsys_handle.h"
+#include "util/u_inlines.h"
 #include "util/driconf.h"
 #endif
 
@@ -187,11 +190,59 @@ wgl_screen_create(HDC hDC)
 }
 
 
+#ifdef GALLIUM_PANFROST
+struct pan_display {
+   struct vkb_display *display;
+   struct vkb_frame *frame;
+   struct pipe_resource *shared;
+};
+
+static void
+pan_display_destroy(void *data)
+{
+   struct pan_display *p = data;
+   pipe_resource_reference(&p->shared, NULL);
+   vkb_frame_destroy(p->frame);
+   vkb_display_destroy(p->display);
+   free(p);
+}
+
+static struct pan_display *
+pan_display_create(struct pipe_screen *screen, HWND hwnd, unsigned width, unsigned height)
+{
+   struct pan_display *p = calloc(1, sizeof(*p));
+   if (!p)
+      return NULL;
+   p->display = vkb_display_create(hwnd, width, height, FALSE);
+   struct winsys_handle wh = {
+      .type = WINSYS_HANDLE_TYPE_WIN32_HANDLE,
+      .stride = (width * 4 + 255) & ~255u,
+   };
+   if (p->display)
+      p->frame = vkb_frame_create(p->display, &wh.handle);
+   if (p->frame) {
+      struct pipe_resource t = {
+         .target = PIPE_TEXTURE_2D,
+         .format = PIPE_FORMAT_B8G8R8A8_UNORM,
+         .width0 = width, .height0 = height, .depth0 = 1, .array_size = 1,
+         .bind = PIPE_BIND_SHARED | PIPE_BIND_RENDER_TARGET,
+      };
+      p->shared = screen->resource_from_handle(screen, &t, &wh, 0);
+      CloseHandle(wh.handle);
+   }
+   if (!p->shared) {
+      pan_display_destroy(p);
+      return NULL;
+   }
+   return p;
+}
+#endif
+
 static void
 wgl_present(struct pipe_screen *screen,
             struct pipe_context *ctx,
             struct pipe_resource *res,
-            HDC hDC)
+            HDC hDC, struct stw_present_state *state)
 {
    /* This will fail if any interposing layer (trace, debug, etc) has
     * been introduced between the gallium frontends and the pipe driver.
@@ -226,8 +277,48 @@ wgl_present(struct pipe_screen *screen,
 
 #ifdef GALLIUM_PANFROST
    if (use_panfrost) {
-      if (ctx)
+      if (!ctx)
+         return;
+      HWND hwnd = WindowFromDC(hDC);
+      if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) || !res) {
          ctx->flush(ctx, NULL, PIPE_FLUSH_END_OF_FRAME);
+         return;
+      }
+      struct pan_display *p = state->data;
+      if (p && (p->shared->width0 != res->width0 || p->shared->height0 != res->height0)) {
+         pan_display_destroy(p);
+         *state = (struct stw_present_state){0};
+         p = NULL;
+      }
+      if (!p) {
+         p = pan_display_create(screen, hwnd, res->width0, res->height0);
+         if (!p) {
+            ctx->flush(ctx, NULL, PIPE_FLUSH_END_OF_FRAME);
+            return;
+         }
+         state->data = p;
+         state->destroy = pan_display_destroy;
+      }
+      struct pipe_blit_info blit = {0};
+      blit.src.resource = res;
+      blit.src.format = res->format;
+      blit.dst.resource = p->shared;
+      blit.dst.format = p->shared->format;
+      blit.src.box = blit.dst.box =
+         (struct pipe_box){0, 0, 0, res->width0, res->height0, 1};
+      blit.mask = PIPE_MASK_RGBA;
+      blit.filter = PIPE_TEX_FILTER_NEAREST;
+      ctx->blit(ctx, &blit);
+      struct pipe_fence_handle *fence = NULL;
+      ctx->flush(ctx, &fence, PIPE_FLUSH_END_OF_FRAME);
+      if (fence) {
+         if (screen->fence_finish(screen, ctx, fence, UINT64_MAX) &&
+             FAILED(vkb_flip(p->display, p->frame, 1))) {
+            pan_display_destroy(p);
+            *state = (struct stw_present_state){0};
+         }
+         screen->fence_reference(screen, &fence, NULL);
+      }
       return;
    }
 #endif

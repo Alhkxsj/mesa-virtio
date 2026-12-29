@@ -277,6 +277,25 @@ kbase_virtio_free_host_visible(struct kbase_virtio_dev *vdev,
       vdev->os_ops->bo_free(vdev->os_dev, bo);
 }
 
+uint32_t
+kbase_virtio_open_nt(struct kbase_virtio_dev *vdev, void *handle,
+                      struct vkb_surface_pkt *surface)
+{
+   struct kbase_os_bo *bo = NULL;
+   struct kbase_os_bo_desc desc = {0};
+   if (vdev->os_ops->bo_import_native(vdev->os_dev, &handle, &bo, &desc))
+      return 0;
+   uint32_t gem = bo_table_insert(vdev, bo);
+   if (!gem) {
+      vdev->os_ops->bo_free(vdev->os_dev, bo);
+      return 0;
+   }
+   surface->res_id = desc.res_id;
+   surface->gpu_va = desc.gpu_va;
+   surface->size = desc.size;
+   return gem;
+}
+
 int
 kbase_virtio_alloc_dma_heap_shared(struct kbase_virtio_dev *vdev,
                                    uint64_t size,

@@ -41,6 +41,7 @@
 #include <dxguids/dxguids.h>
 
 #include <dcomp.h>
+#include "vkb_dxgi.h"
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wint-to-pointer-cast"      // warning: cast to pointer from integer of different size
@@ -69,6 +70,7 @@ enum wsi_win32_image_state {
 
 struct wsi_win32_image {
    struct wsi_image base;
+   vkb_frame *frame;
    enum wsi_win32_image_state state;
    struct wsi_win32_swapchain *chain;
    struct {
@@ -100,6 +102,7 @@ struct wsi_win32_surface {
 struct wsi_win32_swapchain {
    struct wsi_swapchain         base;
    IDXGISwapChain3            *dxgi;
+   vkb_display *display;
    struct wsi_win32           *wsi;
    wsi_win32_surface          *surface;
    mtx_t                      acquire_mutex;
@@ -470,6 +473,27 @@ wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
 
    struct wsi_win32_image *win32_image =
       container_of(image, struct wsi_win32_image, base);
+   if (chain->display) {
+      HANDLE handle = nullptr;
+      win32_image->frame = vkb_frame_create(chain->display, &handle);
+      if (!win32_image->frame)
+         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+      VkMemoryRequirements reqs;
+      wsi->GetImageMemoryRequirements(chain->base.device, image->image, &reqs);
+      VkImportMemoryWin32HandleInfoKHR imported = {};
+      imported.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR;
+      imported.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
+      imported.handle = handle;
+      VkMemoryAllocateInfo alloc = {};
+      alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+      alloc.pNext = &imported;
+      alloc.allocationSize = reqs.size;
+      alloc.memoryTypeIndex = wsi_select_device_memory_type(wsi, reqs.memoryTypeBits);
+      VkResult result = wsi->AllocateMemory(chain->base.device, &alloc,
+                                             &chain->base.alloc, &image->memory);
+      CloseHandle(handle);
+      return result;
+   }
    uint32_t image_idx =
       ((uintptr_t)win32_image - (uintptr_t)chain->images) /
       sizeof(*win32_image);
@@ -529,6 +553,8 @@ wsi_dxgi_image_needs_blit(const struct wsi_device *wsi,
                           const struct wsi_dxgi_image_params *params,
                           VkDevice device)
 {
+   if (wsi->win32.shared_d3d11)
+      return WSI_SWAPCHAIN_NO_BLIT;
    if (wsi->win32.requires_blits && wsi->win32.requires_blits(device))
       return WSI_SWAPCHAIN_IMAGE_BLIT;
    else if (params->storage_image)
@@ -548,6 +574,10 @@ wsi_dxgi_configure_image(const struct wsi_swapchain *chain,
       return result;
 
    info->create_mem = wsi_create_dxgi_image_mem;
+   if (chain->wsi->win32.shared_d3d11) {
+      info->create.tiling = VK_IMAGE_TILING_LINEAR;
+      info->wsi.scanout = true;
+   }
 
    if (chain->blit.type != WSI_SWAPCHAIN_NO_BLIT) {
       wsi_configure_image_blit_image(chain, info);
@@ -574,7 +604,7 @@ wsi_win32_image_init(VkDevice device_h,
    chain->wnd = win32_surface->hwnd;
    image->chain = chain;
 
-   if (chain->dxgi)
+   if (chain->display || chain->dxgi)
       return VK_SUCCESS;
 
    chain->chain_dc = GetDC(chain->wnd);
@@ -616,6 +646,7 @@ wsi_win32_image_finish(struct wsi_win32_swapchain *chain,
    if(image->sw.bmp)
       DeleteObject(image->sw.bmp);
    wsi_destroy_image(&chain->base, &image->base);
+   vkb_frame_destroy(image->frame);
 }
 
 static VkResult
@@ -628,6 +659,7 @@ wsi_win32_swapchain_destroy(struct wsi_swapchain *drv_chain,
    for (uint32_t i = 0; i < chain->base.image_count; i++)
       wsi_win32_image_finish(chain, allocator, &chain->images[i]);
 
+   vkb_display_destroy(chain->display);
    DeleteDC(chain->chain_dc);
 
    if (chain->surface->current_swapchain == chain)
@@ -838,6 +870,16 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
    if (chain->dxgi)
       return wsi_win32_queue_present_dxgi(chain, image, damage);
 
+   if (chain->display) {
+      HRESULT hr = vkb_flip(chain->display, image->frame,
+                            chain->base.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? 0 : 1);
+      wsi_win32_set_image_idle(chain, image);
+      if (FAILED(hr))
+         chain->status = hr == DXGI_ERROR_DEVICE_REMOVED ? VK_ERROR_DEVICE_LOST :
+                                                          VK_ERROR_SURFACE_LOST_KHR;
+      return chain->status;
+   }
+
    char *ptr = (char *)image->base.cpu_map;
    char *dptr = (char *)image->sw.ppvBits;
 
@@ -980,7 +1022,7 @@ wsi_win32_surface_create_swapchain(
    bool supports_dxgi = wsi->dxgi.factory &&
                         wsi->dxgi.dcomp &&
                         wsi->wsi->win32.get_d3d12_command_queue;
-   struct wsi_base_image_params *image_params = supports_dxgi ?
+   struct wsi_base_image_params *image_params = (supports_dxgi || wsi_device->win32.shared_d3d11) ?
       &dxgi_image_params.base : &cpu_image_params.base;
 
    VkResult result = wsi_swapchain_init(wsi_device, &chain->base, device,
@@ -1006,7 +1048,16 @@ wsi_win32_surface_create_swapchain(
 
    chain->surface = surface;
 
-   if (image_params->image_type == WSI_IMAGE_TYPE_DXGI) {
+   if (wsi_device->win32.shared_d3d11) {
+      chain->display = vkb_display_create(surface->base.hwnd, chain->extent.width,
+                                           chain->extent.height,
+                                           create_info->imageFormat == VK_FORMAT_R8G8B8A8_UNORM ||
+                                           create_info->imageFormat == VK_FORMAT_R8G8B8A8_SRGB);
+      if (!chain->display) {
+         result = VK_ERROR_INITIALIZATION_FAILED;
+         goto fail;
+      }
+   } else if (image_params->image_type == WSI_IMAGE_TYPE_DXGI) {
       result = wsi_win32_surface_create_swapchain_dxgi(surface, device, wsi, create_info, chain);
       if (result != VK_SUCCESS)
          goto fail;
@@ -1016,8 +1067,10 @@ wsi_win32_surface_create_swapchain(
       result = wsi_win32_image_init(device, chain,
                                     create_info, allocator,
                                     &chain->images[image]);
-      if (result != VK_SUCCESS)
+      if (result != VK_SUCCESS) {
+         vkb_frame_destroy(chain->images[image].frame);
          goto fail;
+      }
 
       chain->base.image_count++;
    }
