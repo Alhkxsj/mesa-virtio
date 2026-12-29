@@ -63,19 +63,18 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-      - name: Compile Windows ARM64 kbase_os_win32 & kbase_virtio_win32 (MSVC + WDK 26100)
+      - name: Compile Windows ARM64 kbase_os_win32 & kbase_virtio_win32 (MSVC + WinSDK 26100)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          nuget install Microsoft.Windows.WDK.Win32 -Version 10.0.26100.6584 -OutputDirectory "$env:RUNNER_TEMP\kits" -DirectDownload -NonInteractive -Source https://api.nuget.org/v3/index.json -DependencyVersion Lowest | Out-Null
-          $um = (Get-ChildItem "$env:RUNNER_TEMP\kits" -Recurse -Filter d3dkmthk.h | Select-Object -First 1).DirectoryName
-          $shared = Join-Path (Split-Path $um -Parent) "shared"
+          $PSNativeCommandUseErrorActionPreference = $true
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
-          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvarsamd64_arm64.bat"
+          if (!$vs) { throw 'ARM64 tools missing' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=arm64 -host_arch=x64 -winsdk=10.0.26100.0'
           $outDir = Join-Path $env:RUNNER_TEMP "win-arm64-kbase"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-          $cmd = "`"$vcvars`" && cl /nologo /std:c11 /W3 /WX /O2 /MD /c /D_ARM64_ /DARM64 /D_WIN64 /D_WIN32_WINNT=0x0A00 /I`"$um`" /I`"$shared`" /Iinclude /Isrc /Isrc/c11/impl /Isrc/panfrost/lib/kmod/virtio /Isrc/panfrost/lib/kmod/virtio/os /Fo`"$outDir\\`" src/panfrost/lib/kmod/virtio/os/kbase_os_win32.c src/panfrost/lib/kmod/virtio/kbase_virtio_win32.c src/c11/impl/threads_win32.c && lib /nologo /OUT:`"$outDir\kbase_virtio_win32.lib`" `"$outDir\kbase_os_win32.obj`" `"$outDir\kbase_virtio_win32.obj`" `"$outDir\threads_win32.obj`""
-          cmd /c $cmd
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cl /nologo /std:c11 /W3 /WX /O2 /MD /c /D_ARM64_ /DARM64 /D_WIN64 /D_WIN32_WINNT=0x0A00 /Iinclude /Isrc /Isrc/c11/impl /Isrc/panfrost/lib/kmod/virtio /Isrc/panfrost/lib/kmod/virtio/os "/Fo$outDir\" src/panfrost/lib/kmod/virtio/os/kbase_os_win32.c src/panfrost/lib/kmod/virtio/kbase_virtio_win32.c src/c11/impl/threads_win32.c
+          lib /nologo "/OUT:$outDir\kbase_virtio_win32.lib" "$outDir\kbase_os_win32.obj" "$outDir\kbase_virtio_win32.obj" "$outDir\threads_win32.obj"
           Get-ChildItem $outDir
