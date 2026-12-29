@@ -118,8 +118,10 @@ panvk_kbase_sync_export_sync_file_kcpu(
          vals[i] = waits[i].value;
       }
       int fd = -1;
-      if (kbase_kmod_export_sync_file(dev->kmod.dev, addrs, vals, wait_count, &fd) < 0)
-         return panvk_kbase_sync_file_kcpu_error();
+      if (kbase_kmod_export_sync_file(dev->kmod.dev, addrs, vals, wait_count, &fd) < 0) {
+         bool ignored = false;
+         return panvk_kbase_sync_file_kcpu_error(&ignored);
+      }
       *sync_file = fd;
       return VK_SUCCESS;
    }

@@ -4,7 +4,9 @@
  */
 
 #include <string.h>
+#ifndef _WIN32
 #include <xf86drm.h>
+#endif
 
 #include "util/cache_ops.h"
 #include "util/u_memory.h"

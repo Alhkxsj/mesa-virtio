@@ -11,7 +11,9 @@
 #include <stdint.h>
 
 #include "c11/threads.h"
+#ifndef _WIN32
 #include "vdrm.h"
+#endif
 #include "kbase_proto.h"
 
 #define KBASE_VIRTIO_BO_CACHE_BUCKETS        14u  /* 4 KiB .. 32 MiB */
@@ -38,8 +40,16 @@ struct kbase_virtio_gpu_cached_bo {
 };
 
 struct kbase_virtio_dev {
+#ifndef _WIN32
    struct vdrm_device *vdrm;
    int drm_fd;
+#else
+   struct kbase_os_device *os_dev;
+   const struct kbase_os_ops *os_ops;
+   mtx_t bo_table_lock;
+   struct kbase_os_bo **bo_table;
+   uint32_t bo_table_cap;
+#endif
 
    uint32_t caps;
    uint16_t uapi_major;

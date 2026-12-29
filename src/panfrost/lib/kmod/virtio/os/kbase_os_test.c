@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "kbase_os.h"
+#include "vkb_wddm_abi.h"
 
 int
 main(void)

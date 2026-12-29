@@ -19,16 +19,18 @@ if panfrost_kmds.contains('kbase')
 endif
 
 if with_panfrost_vdrm
-  libpankmod_lib_inc += [inc_virtio_gpu, inc_virtio_vdrm, include_directories('virtio')]
-  libpankmod_lib_args += '-DHAVE_PANFROST_VDRM'
-  libpankmod_lib_link_with += libvdrm
+  libpankmod_lib_inc += [include_directories('virtio')]
+  if host_machine.system() != 'windows'
+    libpankmod_lib_inc += [inc_virtio_gpu, inc_virtio_vdrm]
+    libpankmod_lib_args += '-DHAVE_PANFROST_VDRM'
+    libpankmod_lib_link_with += libvdrm
+  endif
   if panfrost_kmds.contains('kbase')
     libpankmod_lib_inc += include_directories('virtio/os')
-    libpankmod_lib_code += 'virtio/kbase_virtio.c'
     if host_machine.system() == 'windows'
-      libpankmod_lib_code += 'virtio/os/kbase_os_win32.c'
+      libpankmod_lib_code += ['virtio/kbase_virtio_win32.c', 'virtio/os/kbase_os_win32.c']
     else
-      libpankmod_lib_code += 'virtio/os/kbase_os_linux.c'
+      libpankmod_lib_code += ['virtio/kbase_virtio.c', 'virtio/os/kbase_os_linux.c']
     endif
     libpankmod_lib_args += '-DHAVE_KBASE_VDRM'
   endif
