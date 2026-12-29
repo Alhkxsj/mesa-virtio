@@ -519,8 +519,8 @@ panfrost_bo_unreference(struct panfrost_bo *bo)
    simple_mtx_unlock(&dev->bo_map_lock);
 }
 
-struct panfrost_bo *
-panfrost_bo_import(struct panfrost_device *dev, int fd)
+static struct panfrost_bo *
+panfrost_bo_import_common(struct panfrost_device *dev, int fd, const void *surface)
 {
    PAN_TRACE_FUNC(PAN_TRACE_GL_BO);
 
@@ -530,7 +530,12 @@ panfrost_bo_import(struct panfrost_device *dev, int fd)
 
    simple_mtx_lock(&dev->bo_map_lock);
    /* Import via pan_kmod_bo_import - it handles drmPrimeFDToHandle internally */
-   kmod_bo = pan_kmod_bo_import(dev->kmod.dev, fd);
+#if defined(_WIN32) && defined(HAVE_PAN_KMOD_KBASE)
+   if (surface)
+      kmod_bo = kbase_import_surface(dev->kmod.dev, surface);
+   else
+#endif
+      kmod_bo = pan_kmod_bo_import(dev->kmod.dev, fd);
    if (!kmod_bo) {
       simple_mtx_unlock(&dev->bo_map_lock);
       return NULL;
@@ -592,6 +597,20 @@ panfrost_bo_import(struct panfrost_device *dev, int fd)
 
    return bo;
 }
+
+struct panfrost_bo *
+panfrost_bo_import(struct panfrost_device *dev, int fd)
+{
+   return panfrost_bo_import_common(dev, fd, NULL);
+}
+
+#ifdef _WIN32
+struct panfrost_bo *
+panfrost_bo_import_surface(struct panfrost_device *dev, const void *surface)
+{
+   return panfrost_bo_import_common(dev, -1, surface);
+}
+#endif
 
 int
 panfrost_bo_export(struct panfrost_bo *bo)

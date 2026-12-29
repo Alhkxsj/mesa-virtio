@@ -78,6 +78,7 @@ OpenAdapterCommon(__inout D3D10DDIARG_OPENADAPTER *pOpenData)   // IN
       return E_OUTOFMEMORY;
    }
 
+   pAdaptor->runtime = pOpenData->hRTAdapter.handle;
    pAdaptor->screen = d3d10_create_screen();
    if (!pAdaptor->screen) {
       free(pAdaptor);

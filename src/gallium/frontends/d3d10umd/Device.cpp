@@ -132,6 +132,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
 
    struct pipe_screen *screen = pAdapter->screen;
    struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
+   if (!pipe)
+      return E_OUTOFMEMORY;
+   pDevice->runtimeAdapter = pAdapter->runtime;
    pDevice->pipe = pipe;
    pDevice->cso = cso_create_context(pipe, CSO_NO_VBUF);
 
@@ -294,14 +297,7 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
    pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions->pfnBlt =
       _Blt;
 
-   if (0) {
-      return S_OK;
-   } else {
-      // Tell DXGI to not use the shared resource presentation path when
-      // communicating with DWM:
-      // http://msdn.microsoft.com/en-us/library/windows/hardware/ff569887(v=vs.85).aspx
-      return DXGI_STATUS_NO_REDIRECTION;
-   }
+   return S_OK;
 }
 
 
@@ -326,6 +322,11 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
    struct pipe_context *pipe = pDevice->pipe;
 
    pipe->flush(pipe, NULL, 0);
+   if (pDevice->presentContext) {
+      D3DDDICB_DESTROYCONTEXT args = {};
+      args.hContext = pDevice->presentContext;
+      pDevice->KTCallbacks.pfnDestroyContextCb(pDevice->hDevice, &args);
+   }
 
    for (i = 0; i < PIPE_MAX_SO_BUFFERS; ++i) {
       pipe_so_target_reference(&pDevice->so_targets[i], NULL);

@@ -61,11 +61,41 @@ _Present(DXGI_DDI_ARG_PRESENT *pPresentData)
    struct Device *device = CastDevice(pPresentData->hDevice);
    Resource *pSrcResource = CastResource(pPresentData->hSurfaceToPresent);
 
-   device->pipe->flush(device->pipe, NULL, 0);
-   device->pipe->screen->flush_frontbuffer(device->pipe->screen, device->pipe, 
-      pSrcResource->resource, 0, 0, pPresentData->pDXGIContext, 0, NULL);
+   auto &cb = device->KTCallbacks;
+   if (!device->pDXGIBaseCallbacks || !device->pDXGIBaseCallbacks->pfnPresentCb ||
+       !cb.pfnCreateContextCb || !cb.pfnDestroyContextCb ||
+       !pSrcResource || !pSrcResource->allocation || pPresentData->SrcSubResourceIndex ||
+       pPresentData->DstSubResourceIndex)
+      return DXGI_ERROR_UNSUPPORTED;
 
-   return S_OK;
+   DXGIDDICB_PRESENT args = {};
+   args.hSrcAllocation = pSrcResource->allocation;
+   if (pPresentData->hDstResource) {
+      args.hDstAllocation = CastResource(pPresentData->hDstResource)->allocation;
+      if (!args.hDstAllocation)
+         return E_INVALIDARG;
+   }
+   if (!device->presentContext) {
+      D3DDDICB_CREATECONTEXT create = {};
+      create.EngineAffinity = 1;
+      HRESULT hr = cb.pfnCreateContextCb(device->hDevice, &create);
+      if (FAILED(hr))
+         return hr;
+      device->presentContext = create.hContext;
+   }
+   auto pipe = device->pipe;
+   auto screen = pipe->screen;
+   struct pipe_fence_handle *fence = nullptr;
+   pipe->flush(pipe, &fence, 0);
+   if (!fence)
+      return E_FAIL;
+   bool done = screen->fence_finish(screen, pipe, fence, UINT64_MAX);
+   screen->fence_reference(screen, &fence, nullptr);
+   if (!done)
+      return DXGI_ERROR_DEVICE_REMOVED;
+   args.hContext = device->presentContext;
+   args.pDXGIContext = pPresentData->pDXGIContext;
+   return device->pDXGIBaseCallbacks->pfnPresentCb(device->hDevice, &args);
 }
 
 

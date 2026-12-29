@@ -139,6 +139,21 @@ cpu = 'aarch64'
 endian = 'little'
 "@ | Set-Content -Path $crossFile -Encoding UTF8
 
+if ($WithWgl) {
+    $wdk = Join-Path $BuildDir "wdk"
+    $header = Get-ChildItem $wdk -Filter d3d10umddi.h -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$header) {
+        $pkg = "microsoft.windows.wdk.arm64"
+        $version = "10.0.26100.6584"
+        $zip = Join-Path $BuildDir "wdk.zip"
+        Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$pkg/$version/$pkg.$version.nupkg" -OutFile $zip
+        Expand-Archive -Path $zip -DestinationPath $wdk -Force
+        $header = Get-ChildItem $wdk -Filter d3d10umddi.h -Recurse | Select-Object -First 1
+    }
+    if (!$header) { throw "Missing WDK D3D headers" }
+    $env:INCLUDE += ";$($header.DirectoryName);$($header.Directory.Parent.FullName)\shared"
+}
+
 $galliumDrivers = if ($WithWgl) { "panfrost" } else { "" }
 $enableGl = if ($WithWgl) { "true" } else { "false" }
 $buildName = if ($WithWgl) { "meson-wgl" } else { "meson" }
@@ -172,6 +187,7 @@ if (-not (Test-Path (Join-Path $mesonBuild "build.ninja"))) {
 }
 
 if ($WithWgl) {
+    ninja -C $mesonBuild -k 0 src/gallium/frontends/d3d10umd/libd3d10umd.a
     $target = "src/gallium/targets/wgl/libgallium_wgl.dll"
     $glTarget = "src/gallium/targets/libgl-gdi/opengl32.dll"
     $ddiTarget = "src/gallium/targets/d3d10umd/vkbase_d3d11.dll"

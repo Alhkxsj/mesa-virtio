@@ -42,6 +42,7 @@
 
 struct Adapter
 {
+   HANDLE runtime;
    struct pipe_screen *screen;
 };
 
@@ -94,6 +95,9 @@ struct Device
    D3D10DDI_HRTCORELAYER  hRTCoreLayer;
 
    HANDLE hDevice;
+   HANDLE runtimeAdapter;
+   HANDLE presentContext;
+   UINT ctxId;
    HANDLE hContext;
 
    D3DDDI_DEVICECALLBACKS KTCallbacks;
@@ -154,6 +158,8 @@ SetError(D3D10DDI_HDEVICE hDevice, HRESULT hr)
 
 struct Resource
 {
+   D3DKMT_HANDLE allocation;
+   HANDLE runtime;
    DXGI_FORMAT Format;
    UINT MipLevels;
    UINT NumSubResources;

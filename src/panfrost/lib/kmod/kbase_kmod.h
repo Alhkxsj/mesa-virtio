@@ -12,6 +12,12 @@
 
 #include "pan_kmod.h"
 
+#ifdef _WIN32
+struct vkb_surface_pkt;
+struct pan_kmod_bo *kbase_import_surface(struct pan_kmod_dev *base,
+                                         const struct vkb_surface_pkt *surface);
+#endif
+
 extern const struct pan_kmod_ops kbase_kmod_ops;
 
 bool kbase_kmod_parse_props(const uint8_t *buf, size_t size,

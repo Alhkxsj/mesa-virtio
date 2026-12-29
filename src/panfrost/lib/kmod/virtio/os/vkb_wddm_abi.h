@@ -70,6 +70,20 @@ struct vkb_info_pkt {
    uint64_t scanout_va;
 };
 
+#define VKB_ESC_SURFACE_QUERY 14u
+
+struct vkb_surface_pkt {
+   struct vkb_header h;
+   uint32_t allocation, res_id, width, height, stride, format, primary, reserved;
+   uint64_t gpu_va, size;
+};
+
+#ifdef __cplusplus
+static_assert(sizeof(vkb_surface_pkt) == 80);
+#else
+_Static_assert(sizeof(struct vkb_surface_pkt) == 80, "surface ABI");
+#endif
+
 struct vkb_alloc_priv {
    uint32_t magic;
    uint32_t primary;

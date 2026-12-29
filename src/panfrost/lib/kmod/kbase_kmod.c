@@ -1494,6 +1494,44 @@ err_close: {
 }
 #endif
 
+#ifdef _WIN32
+#include "virtio/os/vkb_wddm_abi.h"
+
+struct pan_kmod_bo *
+kbase_import_surface(struct pan_kmod_dev *base, const struct vkb_surface_pkt *surface)
+{
+   if (base->ops != &kbase_kmod_ops || !surface || !surface->res_id ||
+       !surface->gpu_va || !surface->size ||
+       surface->gpu_va > UINT64_MAX - surface->size)
+      return NULL;
+
+   struct kbase_kmod_dev *dev = container_of(base, struct kbase_kmod_dev, base);
+   struct kbase_kmod_bo *bo = pan_kmod_dev_alloc(base, sizeof(*bo));
+   if (!bo)
+      return NULL;
+
+   simple_mtx_lock(&base->handle_to_bo.lock);
+   uint32_t handle = p_atomic_inc_return(&dev->next_handle);
+   struct pan_kmod_bo **slot = handle ?
+      util_sparse_array_get(&base->handle_to_bo.array, handle) : NULL;
+   if (!slot || *slot) {
+      simple_mtx_unlock(&base->handle_to_bo.lock);
+      pan_kmod_dev_free(base, bo);
+      return NULL;
+   }
+   bo->dmabuf_fd = -1;
+   bo->virtio_is_dma_heap = true;
+   bo->virtio_res_id = surface->res_id;
+   bo->gpu_va = surface->gpu_va;
+   bo->req_flags = PAN_KMOD_BO_FLAG_IMPORTED | PAN_KMOD_BO_FLAG_NO_MMAP;
+   bo->actual_flags = bo->req_flags;
+   pan_kmod_bo_init(&bo->base, base, NULL, surface->size, bo->req_flags, handle);
+   *slot = &bo->base;
+   simple_mtx_unlock(&base->handle_to_bo.lock);
+   return &bo->base;
+}
+#endif
+
 static struct pan_kmod_bo *
 kbase_kmod_bo_import(struct pan_kmod_dev *base, int fd)
 {

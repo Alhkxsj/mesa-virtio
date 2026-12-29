@@ -32,6 +32,8 @@
 
 
 #include "Resource.h"
+#include "frontend/winsys_handle.h"
+#include "panfrost/lib/kmod/virtio/os/vkb_wddm_abi.h"
 #include "Format.h"
 #include "State.h"
 #include "Query.h"
@@ -189,6 +191,113 @@ subResourceBox(struct pipe_resource *resource, // IN
  * ----------------------------------------------------------------------
  */
 
+template<typename T>
+static bool
+Escape(Device *d, UINT op, T &packet)
+{
+   packet.h.size = sizeof(packet);
+   packet.h.major = 1;
+   packet.h.op = op;
+   D3DDDICB_ESCAPE e = {};
+   e.hDevice = d->hDevice;
+   e.pPrivateDriverData = &packet;
+   e.PrivateDriverDataSize = sizeof(packet);
+   return d->KTCallbacks.pfnEscapeCb &&
+          SUCCEEDED(d->KTCallbacks.pfnEscapeCb(d->runtimeAdapter, &e));
+}
+
+static void
+ReleaseAllocation(Device *d, HANDLE rt)
+{
+   D3DDDICB_DEALLOCATE a = {};
+   a.hResource = rt;
+   d->KTCallbacks.pfnDeallocateCb(d->hDevice, &a);
+}
+
+static HRESULT
+ImportSurface(Device *d, Resource *r, HANDLE rt, D3DKMT_HANDLE id,
+              const vkb_alloc_priv *expected)
+{
+   vkb_surface_pkt q = {};
+   q.allocation = id;
+   if (!id || !Escape(d, VKB_ESC_SURFACE_QUERY, q) || q.allocation != id ||
+       !q.width || !q.height || q.width > 16384 || q.height > 16384 ||
+       q.size < uint64_t(q.stride) * q.height ||
+       (expected && (expected->width != q.width || expected->height != q.height ||
+                     expected->format != q.format || expected->stride != q.stride ||
+                     expected->primary != q.primary)))
+      return E_INVALIDARG;
+   auto screen = d->pipe->screen;
+   pipe_resource t = {};
+   t.target = PIPE_TEXTURE_2D;
+   r->Format = DXGI_FORMAT(q.format);
+   bool depth = r->Format == DXGI_FORMAT_D24_UNORM_S8_UINT ||
+                r->Format == DXGI_FORMAT_D32_FLOAT || r->Format == DXGI_FORMAT_D16_UNORM;
+   t.format = FormatTranslate(r->Format, depth);
+   if (t.format == PIPE_FORMAT_NONE || q.stride < util_format_get_stride(t.format, q.width))
+      return DXGI_ERROR_UNSUPPORTED;
+   t.width0 = q.width;
+   t.height0 = q.height;
+   t.depth0 = t.array_size = 1;
+   t.bind = PIPE_BIND_SHARED | PIPE_BIND_SAMPLER_VIEW |
+            (depth ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET);
+   winsys_handle wh = {};
+   wh.type = WINSYS_HANDLE_TYPE_WIN32_HANDLE;
+   wh.stride = q.stride;
+   wh.com_obj = &q;
+   r->resource = screen->resource_from_handle(screen, &t, &wh, 0);
+   if (!r->resource)
+      return E_FAIL;
+   r->allocation = id;
+   r->runtime = rt;
+   r->MipLevels = 1;
+   return S_OK;
+}
+
+static HRESULT
+AllocateSurface(Device *d, Resource *r, HANDLE rt, const pipe_resource &t,
+                const D3D10DDIARG_CREATERESOURCE *desc)
+{
+   if (t.target != PIPE_TEXTURE_2D || t.last_level || t.array_size != 1 ||
+       t.nr_samples > 1 || desc->MapFlags || desc->pInitialDataUP ||
+       !d->KTCallbacks.pfnAllocateCb || !d->KTCallbacks.pfnDeallocateCb)
+      return DXGI_ERROR_UNSUPPORTED;
+   if (!d->ctxId) {
+      vkb_ctx_init_pkt init = {};
+      if (!Escape(d, VKB_ESC_CTX_INIT, init) || init.ctx_id < 2)
+         return E_FAIL;
+      d->ctxId = init.ctx_id;
+   }
+   vkb_alloc_priv v = {};
+   v.magic = VKB_ALLOC_MAGIC;
+   v.kind = VKB_ALLOC_SHARED_DMAHEAP;
+   v.ctx_id = d->ctxId;
+   v.bo_flags = VKB_BO_SCANOUT;
+   v.width = t.width0;
+   v.height = t.height0;
+   v.stride = (util_format_get_stride(t.format, v.width) + 255u) & ~255u;
+   v.bo_size = (uint64_t(v.stride) * v.height + 4095) & ~4095ull;
+   v.format = r->Format;
+   if (desc->pPrimaryDesc) {
+      v.primary = 1;
+      v.vidpn_source_id = desc->pPrimaryDesc->VidPnSourceId;
+   }
+   D3DDDI_ALLOCATIONINFO2 info = {};
+   info.pPrivateDriverData = &v;
+   info.PrivateDriverDataSize = sizeof(v);
+   D3DDDICB_ALLOCATE a = {};
+   a.hResource = rt;
+   a.NumAllocations = 1;
+   a.pAllocationInfo2 = &info;
+   HRESULT hr = d->KTCallbacks.pfnAllocateCb(d->hDevice, &a);
+   if (FAILED(hr))
+      return hr;
+   hr = ImportSurface(d, r, rt, info.hAllocation, &v);
+   if (FAILED(hr))
+      ReleaseAllocation(d, rt);
+   return hr;
+}
+
 void APIENTRY
 CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
                __in const D3D10DDIARG_CREATERESOURCE *pCreateResource,  // IN
@@ -307,8 +416,19 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
       }
    }
 
-   pResource->resource = screen->resource_create(screen, &templat);
-   if (!pResource) {
+   if (pCreateResource->pPrimaryDesc ||
+       (pCreateResource->BindFlags & D3D10_DDI_BIND_PRESENT) ||
+       (pCreateResource->MiscFlags & D3D10_DDI_RESOURCE_MISC_SHARED)) {
+      HRESULT hr = AllocateSurface(CastDevice(hDevice), pResource, hRTResource.handle,
+                                   templat, pCreateResource);
+      if (FAILED(hr)) {
+         SetError(hDevice, hr);
+         return;
+      }
+   } else {
+      pResource->resource = screen->resource_create(screen, &templat);
+   }
+   if (!pResource->resource) {
       DebugPrintf("%s: failed to create resource\n", __func__);
       SetError(hDevice, E_OUTOFMEMORY);
       return;
@@ -418,8 +538,25 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
              D3D10DDI_HRESOURCE hResource,                        // IN
              D3D10DDI_HRTRESOURCE hRTResource)                    // IN
 {
-   LOG_UNSUPPORTED_ENTRYPOINT();
-   SetError(hDevice, E_OUTOFMEMORY);
+   Resource *r = CastResource(hResource);
+   *r = {};
+   if (pOpenResource->NumAllocations != 1 || !pOpenResource->pOpenAllocationInfo2) {
+      SetError(hDevice, E_INVALIDARG);
+      return;
+   }
+   HRESULT hr = ImportSurface(CastDevice(hDevice), r, hRTResource.handle,
+                              pOpenResource->pOpenAllocationInfo2->hAllocation, nullptr);
+   if (FAILED(hr)) {
+      SetError(hDevice, hr);
+      return;
+   }
+   r->transfers = (pipe_transfer **)calloc(1, sizeof(*r->transfers));
+   if (!r->transfers) {
+      pipe_resource_reference(&r->resource, nullptr);
+      SetError(hDevice, E_OUTOFMEMORY);
+      return;
+   }
+   r->NumSubResources = 1;
 }
 
 
@@ -462,7 +599,17 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
    }
    free(pResource->transfers);
 
+   if (pResource->allocation) {
+      struct pipe_fence_handle *fence = nullptr;
+      pipe->flush(pipe, &fence, 0);
+      if (fence) {
+         pipe->screen->fence_finish(pipe->screen, pipe, fence, UINT64_MAX);
+         pipe->screen->fence_reference(pipe->screen, &fence, nullptr);
+      }
+   }
    pipe_resource_reference(&pResource->resource, NULL);
+   if (pResource->allocation)
+      ReleaseAllocation(CastDevice(hDevice), pResource->runtime);
 }
 
 

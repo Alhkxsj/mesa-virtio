@@ -130,6 +130,10 @@ void panfrost_bo_unreference(struct panfrost_bo *bo);
 struct panfrost_bo *panfrost_bo_create(struct panfrost_device *dev, size_t size,
                                        uint32_t flags, const char *label);
 int panfrost_bo_mmap(struct panfrost_bo *bo);
+#ifdef _WIN32
+struct panfrost_bo *panfrost_bo_import_surface(struct panfrost_device *dev,
+                                              const void *surface);
+#endif
 struct panfrost_bo *panfrost_bo_import(struct panfrost_device *dev, int fd);
 int panfrost_bo_export(struct panfrost_bo *bo);
 #ifdef HAVE_PAN_KMOD_KBASE

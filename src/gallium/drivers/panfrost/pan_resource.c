@@ -324,7 +324,6 @@ panfrost_resource_new_label(struct panfrost_resource *rsrc,
    return new_label;
 }
 
-#ifndef _WIN32
 static bool
 strict_import(struct panfrost_device *dev, uint64_t mod,
               enum pipe_format format)
@@ -419,7 +418,16 @@ panfrost_resource_from_handle(struct pipe_screen *pscreen,
       return NULL;
    }
 
+#ifdef _WIN32
+   rsc->owns_label = false;
+   if (whandle->type == WINSYS_HANDLE_TYPE_WIN32_HANDLE && whandle->com_obj)
+      rsc->bo = panfrost_bo_import_surface(dev, whandle->com_obj);
+   int ret = !rsc->bo || rsc->plane.layout.data_size_B > rsc->bo->kmod_bo->size;
+   if (!ret)
+      pan_crc_state_set_ptr(&rsc->crc_state, &rsc->bo->ptr);
+#else
    int ret = panfrost_resource_import_bo(rsc, dev, whandle->handle);
+#endif
    /* Sometimes an import can fail e.g. on an invalid buffer fd, out of
     * memory space to mmap it etc.
     */
@@ -434,15 +442,16 @@ panfrost_resource_from_handle(struct pipe_screen *pscreen,
    BITSET_SET(rsc->valid.data, 0);
    panfrost_resource_set_damage_region(pscreen, &rsc->base, 0, NULL);
 
+#ifndef _WIN32
    if (dev->ro) {
       rsc->scanout =
          renderonly_create_gpu_import_for_resource(prsc, dev->ro, NULL);
       /* failure is expected in some cases.. */
    }
 
+#endif
    return prsc;
 }
-#endif
 
 static void
 panfrost_set_resource_label(UNUSED struct pipe_screen *pscreen,
@@ -2777,8 +2786,8 @@ panfrost_resource_screen_init(struct pipe_screen *pscreen)
       panfrost_resource_create_with_modifiers;
    pscreen->resource_create = u_transfer_helper_resource_create;
    pscreen->resource_destroy = u_transfer_helper_resource_destroy;
-#ifndef _WIN32
    pscreen->resource_from_handle = panfrost_resource_from_handle;
+#ifndef _WIN32
    pscreen->resource_get_handle = panfrost_resource_get_handle;
 #endif
    pscreen->set_resource_label = panfrost_set_resource_label;
