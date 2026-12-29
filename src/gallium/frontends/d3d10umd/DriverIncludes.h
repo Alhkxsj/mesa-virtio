@@ -37,6 +37,7 @@
 #include "util/u_inlines.h"
 
 #include <windows.h>
+#include "winddk_compat.h"
 
 #define D3D10DDI_MINOR_HEADER_VERSION 2
 
