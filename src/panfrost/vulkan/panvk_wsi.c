@@ -338,6 +338,9 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
                             &instance->drirc.options,
                             &(struct wsi_device_options){
                                .sw_device = sw_device,
+#if defined(_WIN32) && defined(HAVE_PAN_KMOD_KBASE)
+                               .shared_d3d11_luid = kbase_kmod_luid(physical_device->kmod.dev),
+#endif
                                /* kbase cannot attach a GPU completion fence to
                                 * the exported dma-buf, so wait for rendering
                                 * before queueing the image for presentation. */
@@ -382,7 +385,6 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
       panvk_can_present_on_device;
 
 #ifdef VK_USE_PLATFORM_WIN32_KHR
-   physical_device->wsi_device.win32.shared_d3d11 = is_virtio_kbase;
    physical_device->wsi_device.wait_present_before_queue = true;
 #endif
    physical_device->vk.wsi_device = &physical_device->wsi_device;

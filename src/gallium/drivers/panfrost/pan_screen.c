@@ -36,6 +36,16 @@
 #include "pan_public.h"
 #include "pan_resource.h"
 #include "pan_screen.h"
+#if defined(_WIN32) && defined(HAVE_PAN_KMOD_KBASE)
+#include "kmod/kbase_kmod.h"
+
+static void
+panfrost_get_device_luid(struct pipe_screen *screen, char *luid)
+{
+   uint64_t value = kbase_kmod_luid(pan_device(screen)->kmod.dev);
+   memcpy(luid, &value, sizeof(value));
+}
+#endif
 #include "pan_compiler.h"
 #include "pan_util.h"
 #include "pan_trace.h"
@@ -1222,6 +1232,9 @@ panfrost_create_screen(int fd, const struct pipe_screen_config *config,
 
    screen->base.get_screen_fd = panfrost_get_screen_fd;
    screen->base.get_name = panfrost_get_name;
+#if defined(_WIN32) && defined(HAVE_PAN_KMOD_KBASE)
+   screen->base.get_device_luid = panfrost_get_device_luid;
+#endif
    screen->base.get_vendor = panfrost_get_vendor;
    screen->base.get_device_vendor = panfrost_get_device_vendor;
    screen->base.get_cl_cts_version = panfrost_get_cl_cts_version;

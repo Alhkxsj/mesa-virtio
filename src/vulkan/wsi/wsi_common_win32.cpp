@@ -553,7 +553,7 @@ wsi_dxgi_image_needs_blit(const struct wsi_device *wsi,
                           const struct wsi_dxgi_image_params *params,
                           VkDevice device)
 {
-   if (wsi->win32.shared_d3d11)
+   if (wsi->win32.shared_d3d11_luid)
       return WSI_SWAPCHAIN_NO_BLIT;
    if (wsi->win32.requires_blits && wsi->win32.requires_blits(device))
       return WSI_SWAPCHAIN_IMAGE_BLIT;
@@ -574,7 +574,7 @@ wsi_dxgi_configure_image(const struct wsi_swapchain *chain,
       return result;
 
    info->create_mem = wsi_create_dxgi_image_mem;
-   if (chain->wsi->win32.shared_d3d11) {
+   if (chain->wsi->win32.shared_d3d11_luid) {
       info->create.tiling = VK_IMAGE_TILING_LINEAR;
       info->wsi.scanout = true;
    }
@@ -1022,7 +1022,7 @@ wsi_win32_surface_create_swapchain(
    bool supports_dxgi = wsi->dxgi.factory &&
                         wsi->dxgi.dcomp &&
                         wsi->wsi->win32.get_d3d12_command_queue;
-   struct wsi_base_image_params *image_params = (supports_dxgi || wsi_device->win32.shared_d3d11) ?
+   struct wsi_base_image_params *image_params = (supports_dxgi || wsi_device->win32.shared_d3d11_luid) ?
       &dxgi_image_params.base : &cpu_image_params.base;
 
    VkResult result = wsi_swapchain_init(wsi_device, &chain->base, device,
@@ -1048,11 +1048,18 @@ wsi_win32_surface_create_swapchain(
 
    chain->surface = surface;
 
-   if (wsi_device->win32.shared_d3d11) {
+   if (wsi_device->win32.shared_d3d11_luid) {
+      if (create_info->oldSwapchain) {
+         auto old = reinterpret_cast<wsi_win32_swapchain *>(
+            wsi_swapchain_from_handle(create_info->oldSwapchain));
+         vkb_display_retire(old->display);
+         old->status = VK_ERROR_OUT_OF_DATE_KHR;
+      }
       chain->display = vkb_display_create(surface->base.hwnd, chain->extent.width,
                                            chain->extent.height,
                                            create_info->imageFormat == VK_FORMAT_R8G8B8A8_UNORM ||
-                                           create_info->imageFormat == VK_FORMAT_R8G8B8A8_SRGB);
+                                           create_info->imageFormat == VK_FORMAT_R8G8B8A8_SRGB,
+                                           wsi_device->win32.shared_d3d11_luid);
       if (!chain->display) {
          result = VK_ERROR_INITIALIZATION_FAILED;
          goto fail;
@@ -1162,7 +1169,7 @@ wsi_win32_init_wsi(struct wsi_device *wsi_device,
    wsi->alloc = alloc;
    wsi->wsi = wsi_device;
 
-   if (!wsi_device->sw) {
+   if (!wsi_device->sw && !wsi_device->win32.shared_d3d11_luid) {
       wsi->dxgi.factory = dxgi_get_factory(WSI_DEBUG & WSI_DEBUG_DXGI);
       if (!wsi->dxgi.factory) {
          vk_free(alloc, wsi);

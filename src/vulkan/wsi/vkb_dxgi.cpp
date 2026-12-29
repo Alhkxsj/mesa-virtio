@@ -1,6 +1,6 @@
 #include "vkb_dxgi.h"
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <new>
 
@@ -8,6 +8,7 @@ using Microsoft::WRL::ComPtr;
 
 struct vkb_display {
    HMODULE module;
+   HMODULE dxgi;
    ComPtr<ID3D11Device> device;
    ComPtr<ID3D11DeviceContext> context;
    ComPtr<IDXGISwapChain1> chain;
@@ -20,7 +21,7 @@ struct vkb_frame {
 };
 
 static HRESULT
-init_display(vkb_display *d, HWND window, UINT width, UINT height, BOOL rgba)
+init_display(vkb_display *d, HWND window, UINT width, UINT height, BOOL rgba, UINT64 luid)
 {
    d->module = LoadLibraryExW(L"d3d11.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
    if (!d->module)
@@ -29,19 +30,26 @@ init_display(vkb_display *d, HWND window, UINT width, UINT height, BOOL rgba)
       GetProcAddress(d->module, "D3D11CreateDevice"));
    if (!create)
       return E_FAIL;
-   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_10_0;
-   HRESULT hr = create(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                       D3D11_CREATE_DEVICE_BGRA_SUPPORT, &level, 1,
-                       D3D11_SDK_VERSION, &d->device, nullptr, &d->context);
+   HMODULE dxgi = d->dxgi = LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+   if (!dxgi)
+      return E_FAIL;
+   auto make = reinterpret_cast<decltype(&CreateDXGIFactory1)>(
+      GetProcAddress(dxgi, "CreateDXGIFactory1"));
+   ComPtr<IDXGIFactory4> factory;
+   HRESULT hr = make ? make(IID_PPV_ARGS(&factory)) : E_FAIL;
    if (FAILED(hr))
       return hr;
-
-   ComPtr<IDXGIDevice> device;
+   LUID id = {static_cast<DWORD>(luid), static_cast<LONG>(luid >> 32)};
    ComPtr<IDXGIAdapter> adapter;
-   ComPtr<IDXGIFactory2> factory;
-   if (FAILED(d->device.As(&device)) || FAILED(device->GetAdapter(&adapter)) ||
-       FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))))
-      return E_FAIL;
+   hr = factory->EnumAdapterByLuid(id, IID_PPV_ARGS(&adapter));
+   if (FAILED(hr))
+      return hr;
+   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_10_0;
+   hr = create(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+               D3D11_CREATE_DEVICE_BGRA_SUPPORT, &level, 1,
+               D3D11_SDK_VERSION, &d->device, nullptr, &d->context);
+   if (FAILED(hr))
+      return hr;
 
    D3D11_QUERY_DESC query = {D3D11_QUERY_EVENT, 0};
    hr = d->device->CreateQuery(&query, &d->done);
@@ -70,10 +78,10 @@ init_display(vkb_display *d, HWND window, UINT width, UINT height, BOOL rgba)
 }
 
 vkb_display *
-vkb_display_create(HWND window, UINT width, UINT height, BOOL rgba)
+vkb_display_create(HWND window, UINT width, UINT height, BOOL rgba, UINT64 luid)
 {
    auto d = new (std::nothrow) vkb_display{};
-   if (d && FAILED(init_display(d, window, width, height, rgba))) {
+   if (d && FAILED(init_display(d, window, width, height, rgba, luid))) {
       vkb_display_destroy(d);
       return nullptr;
    }
@@ -81,11 +89,23 @@ vkb_display_create(HWND window, UINT width, UINT height, BOOL rgba)
 }
 
 void
+vkb_display_retire(vkb_display *d)
+{
+   if (d) {
+      d->chain.Reset();
+      d->context->Flush();
+   }
+}
+
+void
 vkb_display_destroy(vkb_display *d)
 {
    if (d) {
       HMODULE module = d->module;
+      HMODULE dxgi = d->dxgi;
       delete d;
+      if (dxgi)
+         FreeLibrary(dxgi);
       if (module)
          FreeLibrary(module);
    }
@@ -115,6 +135,8 @@ vkb_frame_destroy(vkb_frame *frame)
 HRESULT
 vkb_flip(vkb_display *d, vkb_frame *frame, UINT interval)
 {
+   if (!d->chain)
+      return DXGI_ERROR_INVALID_CALL;
    ComPtr<ID3D11Texture2D> back;
    HRESULT hr = d->chain->GetBuffer(0, IID_PPV_ARGS(&back));
    if (FAILED(hr))

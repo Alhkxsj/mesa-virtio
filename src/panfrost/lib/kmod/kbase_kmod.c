@@ -1531,6 +1531,13 @@ kbase_import_surface(struct pan_kmod_dev *base, const struct vkb_surface_pkt *su
    return &bo->base;
 }
 
+uint64_t
+kbase_kmod_luid(const struct pan_kmod_dev *dev)
+{
+   struct kbase_virtio_dev *vdev = kbase_kmod_dev_virtio(dev);
+   return vdev ? vdev->luid : 0;
+}
+
 struct pan_kmod_bo *
 kbase_import_nt(struct pan_kmod_dev *base, void *handle)
 {

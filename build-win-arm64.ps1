@@ -187,12 +187,6 @@ if (-not (Test-Path (Join-Path $mesonBuild "build.ninja"))) {
 }
 
 if ($WithWgl) {
-    $early = ninja -C $mesonBuild -t targets all | ForEach-Object {
-        if ($_ -match '^(src/.*(?:panvk_(?:image|device_memory|wsi|instance)\.c|wsi_common_win32\.cpp|vkb_dxgi\.cpp|wgl\.c|pan_resource\.c|tgsi_to_nir\.c)\.obj):') {
-            $Matches[1]
-        }
-    }
-    ninja -C $mesonBuild -k 0 src/gallium/frontends/d3d10umd/libd3d10umd.a @early
     $target = "src/gallium/targets/wgl/libgallium_wgl.dll"
     $glTarget = "src/gallium/targets/libgl-gdi/opengl32.dll"
     $ddiTarget = "src/gallium/targets/d3d10umd/vkbase_d3d11.dll"

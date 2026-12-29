@@ -44,6 +44,7 @@ struct kbase_virtio_dev {
    struct vdrm_device *vdrm;
    int drm_fd;
 #else
+   uint64_t luid;
    struct kbase_os_device *os_dev;
    const struct kbase_os_ops *os_ops;
    mtx_t bo_table_lock;

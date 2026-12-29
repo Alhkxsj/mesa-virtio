@@ -152,7 +152,7 @@ struct wsi_device {
    } x11;
 
    struct {
-      bool shared_d3d11;
+      uint64_t shared_d3d11_luid;
       void *(*get_d3d12_command_queue)(VkDevice device);
       /* Needs to be per VkDevice, not VkPhysicalDevice, depends on queue config */
       bool (*requires_blits)(VkDevice device);
@@ -278,6 +278,7 @@ struct wsi_device {
 typedef PFN_vkVoidFunction (VKAPI_PTR *WSI_FN_GetPhysicalDeviceProcAddr)(VkPhysicalDevice physicalDevice, const char* pName);
 
 struct wsi_device_options {
+   uint64_t shared_d3d11_luid;
    bool sw_device;
    bool extra_xwayland_image;
    bool emulate_24as32;

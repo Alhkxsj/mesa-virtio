@@ -134,6 +134,7 @@ kbase_virtio_connect(int fd)
 
    struct kbase_os_adapter_info info = {0};
    ops->query_info(os_dev, &info);
+   vdev->luid = info.luid;
    vdev->caps = info.caps;
    vdev->uapi_major = info.uapi_major;
    vdev->uapi_minor = info.uapi_minor;

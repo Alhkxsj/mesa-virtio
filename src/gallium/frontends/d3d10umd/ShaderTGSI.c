@@ -247,7 +247,7 @@ struct Shader_xlate {
       uint writemask;
       uint siv_name;
       bool overloaded;
-      struct ureg_src reg;
+      struct ureg_src reg = {0};
    } inputs[SHADER_MAX_INPUTS];
 
    struct {
@@ -529,7 +529,7 @@ dcl_vs_input(struct Shader_xlate *sx,
              struct ureg_program *ureg,
              const struct Shader_dst_operand *dst)
 {
-   struct ureg_src reg;
+   struct ureg_src reg = {0};
    assert(dst->base.index_dim == 1);
    assert(dst->base.index[0].imm < SHADER_MAX_INPUTS);
 
@@ -574,7 +574,7 @@ dcl_sgv_input(struct Shader_xlate *sx,
               const struct Shader_dst_operand *dst,
               uint dcl_siv_name)
 {
-   struct ureg_src reg;
+   struct ureg_src reg = {0};
    assert(dst->base.index_dim == 1);
    assert(dst->base.index[0].imm < SHADER_MAX_INPUTS);
 
@@ -590,7 +590,7 @@ dcl_siv_input(struct Shader_xlate *sx,
               const struct Shader_dst_operand *dst,
               uint dcl_siv_name)
 {
-   struct ureg_src reg;
+   struct ureg_src reg = {0};
    assert(dst->base.index_dim == 2);
    assert(dst->base.index[1].imm < SHADER_MAX_INPUTS);
 
@@ -610,7 +610,7 @@ dcl_ps_input(struct Shader_xlate *sx,
              const struct Shader_dst_operand *dst,
              uint dcl_in_ps_interp)
 {
-   struct ureg_src reg;
+   struct ureg_src reg = {0};
    assert(dst->base.index_dim == 1);
    assert(dst->base.index[0].imm < SHADER_MAX_INPUTS);
 
@@ -629,7 +629,7 @@ dcl_ps_sgv_input(struct Shader_xlate *sx,
                  const struct Shader_dst_operand *dst,
                  uint dcl_siv_name)
 {
-   struct ureg_src reg;
+   struct ureg_src reg = {0};
    assert(dst->base.index_dim == 1);
    assert(dst->base.index[0].imm < SHADER_MAX_INPUTS);
 
@@ -670,7 +670,7 @@ dcl_ps_siv_input(struct Shader_xlate *sx,
                  const struct Shader_dst_operand *dst,
                  uint dcl_siv_name, uint dcl_in_ps_interp)
 {
-   struct ureg_src reg;
+   struct ureg_src reg = {0};
    assert(dst->base.index_dim == 1);
    assert(dst->base.index[0].imm < SHADER_MAX_INPUTS);
 
@@ -707,7 +707,7 @@ static struct ureg_src
 translate_relative_operand(struct Shader_xlate *sx,
                            const struct Shader_relative_operand *operand)
 {
-   struct ureg_src reg;
+   struct ureg_src reg = {0};
 
    switch (operand->type) {
    case D3D10_SB_OPERAND_TYPE_TEMP:
@@ -758,7 +758,7 @@ translate_operand(struct Shader_xlate *sx,
                   const struct Shader_operand *operand,
                   unsigned writemask)
 {
-   struct ureg_dst reg;
+   struct ureg_dst reg = {0};
 
    switch (operand->type) {
    case D3D10_SB_OPERAND_TYPE_TEMP:
@@ -841,7 +841,7 @@ static struct ureg_src
 translate_indexable_temp(struct Shader_xlate *sx,
                          const struct Shader_operand *operand)
 {
-   struct ureg_src reg;
+   struct ureg_src reg = {0};
    switch (operand->index[1].index_rep) {
    case D3D10_SB_OPERAND_INDEX_IMMEDIATE32:
       reg = ureg_src(
@@ -877,7 +877,7 @@ translate_dst_operand(struct Shader_xlate *sx,
                       const struct Shader_dst_operand *operand,
                       bool saturate)
 {
-   struct ureg_dst reg;
+   struct ureg_dst reg = {0};
    unsigned writemask =
       operand->mask >> D3D10_SB_OPERAND_4_COMPONENT_MASK_SHIFT;
 
@@ -917,7 +917,7 @@ translate_src_operand(struct Shader_xlate *sx,
                       const struct Shader_src_operand *operand,
                       const enum dx10_opcode_format format)
 {
-   struct ureg_src reg;
+   struct ureg_src reg = {0};
 
    switch (operand->base.type) {
    case D3D10_SB_OPERAND_TYPE_INPUT:

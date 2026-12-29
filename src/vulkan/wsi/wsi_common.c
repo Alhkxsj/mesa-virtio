@@ -84,6 +84,7 @@ wsi_device_init(struct wsi_device *wsi,
 
    memset(wsi, 0, sizeof(*wsi));
 
+   wsi->win32.shared_d3d11_luid = device_options->shared_d3d11_luid;
    wsi->instance_alloc = *alloc;
    wsi->pdevice = pdevice;
    wsi->supports_scanout = true;

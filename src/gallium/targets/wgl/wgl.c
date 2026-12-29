@@ -213,7 +213,10 @@ pan_display_create(struct pipe_screen *screen, HWND hwnd, unsigned width, unsign
    struct pan_display *p = calloc(1, sizeof(*p));
    if (!p)
       return NULL;
-   p->display = vkb_display_create(hwnd, width, height, FALSE);
+   uint64_t luid = 0;
+   if (screen->get_device_luid)
+      screen->get_device_luid(screen, (char *)&luid);
+   p->display = vkb_display_create(hwnd, width, height, FALSE, luid);
    struct winsys_handle wh = {
       .type = WINSYS_HANDLE_TYPE_WIN32_HANDLE,
       .stride = (width * 4 + 255) & ~255u,
