@@ -131,6 +131,14 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python -m pip install --upgrade pip
           python -m pip install "meson>=1.5,<2" ninja mako pyyaml packaging
+          $parserZip = Join-Path $env:RUNNER_TEMP "winflexbison.zip"
+          $parserDir = Join-Path $env:RUNNER_TEMP "winflexbison"
+          Invoke-WebRequest -Uri "https://github.com/lexxmark/winflexbison/releases/download/v2.5.26/win_flex_bison-2.5.26.zip" -OutFile $parserZip
+          if ((Get-FileHash $parserZip -Algorithm SHA256).Hash -ne "d6b348e63ef2a1101298ace92f70db4ce917af9ac85afd4e822bea9aa7f9e18a") {
+            throw "WinFlexBison SHA256 mismatch"
+          }
+          Expand-Archive -Path $parserZip -DestinationPath $parserDir -Force
+          $parserDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           $glslangDir = Join-Path $env:RUNNER_TEMP "glslang"
           $glslangZip = Join-Path $env:RUNNER_TEMP "glslang.zip"
           Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/main-tot/glslang-main-windows-x86_64-release.zip" -OutFile $glslangZip
