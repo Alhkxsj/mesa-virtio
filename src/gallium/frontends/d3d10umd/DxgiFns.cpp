@@ -133,9 +133,10 @@ _GetGammaCaps( DXGI_DDI_ARG_GET_GAMMA_CONTROL_CAPS *GetCaps )
 {
    LOG_ENTRYPOINT();
 
-   DXGI_GAMMA_CONTROL_CAPABILITIES *pCaps;
+   if (!GetCaps || !GetCaps->pGammaCapabilities)
+      return E_INVALIDARG;
 
-   pCaps = GetCaps->pGammaCapabilities;
+   DXGI_GAMMA_CONTROL_CAPABILITIES *pCaps = GetCaps->pGammaCapabilities;
 
    pCaps->ScaleAndOffsetSupported = false;
    pCaps->MinConvertedValue = 0.0;
@@ -164,6 +165,9 @@ HRESULT APIENTRY
 _SetDisplayMode( DXGI_DDI_ARG_SETDISPLAYMODE *SetDisplayMode )
 {
    LOG_ENTRYPOINT();
+
+   if (!SetDisplayMode)
+      return E_INVALIDARG;
 
    Device *device = CastDevice(SetDisplayMode->hDevice);
    Resource *primary = CastResource(SetDisplayMode->hResource);
@@ -210,6 +214,10 @@ HRESULT APIENTRY
 _QueryResourceResidency( DXGI_DDI_ARG_QUERYRESOURCERESIDENCY *QueryResourceResidency )
 {
    LOG_ENTRYPOINT();
+
+   if (!QueryResourceResidency ||
+       (QueryResourceResidency->Resources > 0 && !QueryResourceResidency->pStatus))
+      return E_INVALIDARG;
 
    for (UINT i = 0; i < QueryResourceResidency->Resources; ++i) {
       QueryResourceResidency->pStatus[i] = DXGI_DDI_RESIDENCY_FULLY_RESIDENT;
@@ -331,20 +339,38 @@ _RotateResourceIdentities( DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *RotateResour
    for (unsigned i = 0; i < PIPE_MAX_COLOR_BUFS; ++i) {
       RenderTargetView *rtv = device->bound_rtvs[i];
       if (rtv && ResourceInRotationSet(rtv->owner, RotateResourceIdentities->pResources, count)) {
-         pipe_resource_reference(&device->fb.cbufs[i].texture, rtv->surface.texture);
-         if (rtv->surface.texture)
+         struct pipe_resource *old_tex = device->fb.cbufs[i].texture;
+         if (rtv->surface.texture) {
             device->fb.cbufs[i] = rtv->surface;
+            device->fb.cbufs[i].texture = old_tex;
+            pipe_resource_reference(&device->fb.cbufs[i].texture, rtv->surface.texture);
+         } else {
+            pipe_resource_reference(&device->fb.cbufs[i].texture, NULL);
+            memset(&device->fb.cbufs[i], 0, sizeof(device->fb.cbufs[i]));
+         }
          fb_dirty = true;
       }
    }
    if (device->bound_dsv &&
        ResourceInRotationSet(device->bound_dsv->owner, RotateResourceIdentities->pResources, count)) {
-      pipe_resource_reference(&device->fb.zsbuf.texture, device->bound_dsv->surface.texture);
-      if (device->bound_dsv->surface.texture)
+      struct pipe_resource *old_tex = device->fb.zsbuf.texture;
+      if (device->bound_dsv->surface.texture) {
          device->fb.zsbuf = device->bound_dsv->surface;
+         device->fb.zsbuf.texture = old_tex;
+         pipe_resource_reference(&device->fb.zsbuf.texture, device->bound_dsv->surface.texture);
+      } else {
+         pipe_resource_reference(&device->fb.zsbuf.texture, NULL);
+         memset(&device->fb.zsbuf, 0, sizeof(device->fb.zsbuf));
+      }
       fb_dirty = true;
    }
    if (fb_dirty) {
+      unsigned nr_cbufs = 0;
+      for (unsigned i = 0; i < PIPE_MAX_COLOR_BUFS; ++i) {
+         if (device->fb.cbufs[i].texture)
+            nr_cbufs = i + 1;
+      }
+      device->fb.nr_cbufs = nr_cbufs;
       unsigned width, height;
       util_framebuffer_min_size(&device->fb, &width, &height);
       device->fb.width = width;

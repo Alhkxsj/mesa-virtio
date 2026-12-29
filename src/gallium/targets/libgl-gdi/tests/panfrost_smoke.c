@@ -53,7 +53,20 @@ test_render(void)
 }
 
 static const char *
-render_window(HWND window, HDC dc, unsigned *frame, unsigned *pixel)
+pump_messages(void)
+{
+   MSG msg;
+   while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+      if (msg.message == WM_QUIT || msg.message == WM_CLOSE)
+         return "window_closed";
+      TranslateMessage(&msg);
+      DispatchMessageA(&msg);
+   }
+   return NULL;
+}
+
+static const char *
+render_window(HWND window, HDC dc, DWORD style, unsigned *frame, unsigned *pixel)
 {
    glDrawBuffer(GL_BACK);
    glReadBuffer(GL_BACK);
@@ -61,13 +74,27 @@ render_window(HWND window, HDC dc, unsigned *frame, unsigned *pixel)
    if (glGetError() != GL_NO_ERROR)
       return "back_buffer";
 
-   for (*frame = 0; *frame < 5; ++*frame) {
-      MSG msg;
-      while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-         if (msg.message == WM_QUIT || msg.message == WM_CLOSE)
-            return "window_closed";
-         TranslateMessage(&msg);
-         DispatchMessageA(&msg);
+   for (*frame = 0; *frame < 6; ++*frame) {
+      const char *pump_err = pump_messages();
+      if (pump_err)
+         return pump_err;
+
+      if (*frame == 3) {
+         RECT target = {0, 0, 480, 360};
+         if (!AdjustWindowRect(&target, style, FALSE))
+            return "AdjustWindowRect_resize";
+         int resized_w = target.right - target.left;
+         int resized_h = target.bottom - target.top;
+         if (!SetWindowPos(window, NULL, 0, 0, resized_w, resized_h,
+                           SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
+            return "SetWindowPos";
+         pump_err = pump_messages();
+         if (pump_err)
+            return pump_err;
+         RECT resized_rect;
+         if (!GetClientRect(window, &resized_rect) ||
+             resized_rect.right != 480 || resized_rect.bottom != 360)
+            return "resize_client_rect";
       }
 
       RECT rect;
@@ -90,7 +117,7 @@ render_window(HWND window, HDC dc, unsigned *frame, unsigned *pixel)
       if (glGetError() != GL_NO_ERROR)
          return "draw_triangle";
 
-      if (*frame == 0 || *frame == 4) {
+      if (*frame == 0 || *frame == 5) {
          GLubyte rgba[4] = {0};
          glReadPixels(rect.right / 2, rect.bottom / 2, 1, 1,
                       GL_RGBA, GL_UNSIGNED_BYTE, rgba);
@@ -169,7 +196,7 @@ test_window(void)
    else if (!strstr(renderer, "Panfrost"))
       failure = "renderer";
    else
-      failure = render_window(window, dc, &frame, &pixel);
+      failure = render_window(window, dc, style, &frame, &pixel);
 
    if (!wglMakeCurrent(NULL, NULL) && !failure)
       failure = "wglMakeCurrent_release";

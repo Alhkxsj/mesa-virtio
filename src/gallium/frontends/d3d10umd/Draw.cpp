@@ -168,8 +168,14 @@ create_null_index_buffer(struct pipe_context *ctx, uint num_indices,
                          unsigned *restart_index, unsigned *index_size,
                          unsigned *ib_offset)
 {
-   unsigned buf_size = num_indices * sizeof(unsigned);
+   if (!num_indices || num_indices > 0xffffffffu / (unsigned)sizeof(unsigned))
+      return NULL;
+
+   unsigned buf_size = num_indices * (unsigned)sizeof(unsigned);
    unsigned *buf = (unsigned*)MALLOC(buf_size);
+   if (!buf)
+      return NULL;
+
    struct pipe_resource *ibuf;
 
    memset(buf, 0, buf_size);
@@ -204,6 +210,10 @@ Draw(D3D10DDI_HDEVICE hDevice,   // IN
 {
    LOG_ENTRYPOINT();
 
+   if (!VertexCount) {
+      return;
+   }
+
    Device *pDevice = CastDevice(hDevice);
 
    ResolveState(pDevice);
@@ -234,6 +244,10 @@ DrawIndexed(D3D10DDI_HDEVICE hDevice,  // IN
 {
    LOG_ENTRYPOINT();
 
+   if (!IndexCount) {
+      return;
+   }
+
    Device *pDevice = CastDevice(hDevice);
    struct pipe_draw_info info;
    struct pipe_draw_start_count_bias draw;
@@ -248,8 +262,17 @@ DrawIndexed(D3D10DDI_HDEVICE hDevice,  // IN
    if (!pDevice->index_buffer) {
       null_ib =
          create_null_index_buffer(pDevice->pipe,
-                                  StartIndexLocation + IndexCount,
+                                  ClampedUAdd(StartIndexLocation, IndexCount),
                                   &restart_index, &index_size, &ib_offset);
+      if (!null_ib) {
+         return;
+      }
+   }
+   if (!index_size) {
+      if (null_ib) {
+         pipe_resource_reference(&null_ib, NULL);
+      }
+      return;
    }
 
    ResolveState(pDevice);
@@ -294,7 +317,7 @@ DrawInstanced(D3D10DDI_HDEVICE hDevice,      // IN
 
    Device *pDevice = CastDevice(hDevice);
 
-   if (!InstanceCount) {
+   if (!VertexCountPerInstance || !InstanceCount) {
       return;
    }
 
@@ -341,7 +364,7 @@ DrawIndexedInstanced(D3D10DDI_HDEVICE hDevice,   // IN
 
    assert(pDevice->primitive < MESA_PRIM_COUNT);
 
-   if (!InstanceCount) {
+   if (!IndexCountPerInstance || !InstanceCount) {
       return;
    }
 
@@ -349,8 +372,17 @@ DrawIndexedInstanced(D3D10DDI_HDEVICE hDevice,   // IN
    if (!pDevice->index_buffer) {
       null_ib =
          create_null_index_buffer(pDevice->pipe,
-                                  StartIndexLocation + IndexCountPerInstance,
+                                  ClampedUAdd(StartIndexLocation, IndexCountPerInstance),
                                   &restart_index, &index_size, &ib_offset);
+      if (!null_ib) {
+         return;
+      }
+   }
+   if (!index_size) {
+      if (null_ib) {
+         pipe_resource_reference(&null_ib, NULL);
+      }
+      return;
    }
 
    ResolveState(pDevice);

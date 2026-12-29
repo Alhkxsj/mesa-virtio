@@ -201,7 +201,10 @@ static void
 pan_display_destroy(void *data)
 {
    struct pan_display *p = data;
+   if (!p)
+      return;
    pipe_resource_reference(&p->shared, NULL);
+   vkb_display_retire(p->display);
    vkb_frame_destroy(p->frame);
    vkb_display_destroy(p->display);
    free(p);
@@ -210,6 +213,8 @@ pan_display_destroy(void *data)
 static struct pan_display *
 pan_display_create(struct pipe_screen *screen, HWND hwnd, unsigned width, unsigned height)
 {
+   if (width == 0 || height == 0 || width > 16384u || height > 16384u)
+      return NULL;
    struct pan_display *p = calloc(1, sizeof(*p));
    if (!p)
       return NULL;
@@ -219,7 +224,7 @@ pan_display_create(struct pipe_screen *screen, HWND hwnd, unsigned width, unsign
    p->display = vkb_display_create(hwnd, width, height, FALSE, luid);
    struct winsys_handle wh = {
       .type = WINSYS_HANDLE_TYPE_WIN32_HANDLE,
-      .stride = (width * 4 + 255) & ~255u,
+      .stride = (width * 4u + 255u) & ~255u,
    };
    if (p->display)
       p->frame = vkb_frame_create(p->display, &wh.handle);
@@ -285,7 +290,7 @@ wgl_present(struct pipe_screen *screen,
       HWND hwnd = WindowFromDC(hDC);
       if (!hwnd || !res)
          return false;
-      if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+      if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || !res->width0 || !res->height0) {
          ctx->flush(ctx, NULL, PIPE_FLUSH_END_OF_FRAME);
          return true;
       }

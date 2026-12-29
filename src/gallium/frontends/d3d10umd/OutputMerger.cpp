@@ -143,6 +143,7 @@ CreateRenderTargetView(
       break;
    default:
       ASSERT(0);
+      pipe_resource_reference(&desc.texture, NULL);
       return;
    }
 
@@ -234,6 +235,10 @@ ClearRenderTargetView(D3D10DDI_HDEVICE hDevice,                      // IN
    struct pipe_context *pipe = pDevice->pipe;
    struct pipe_surface *surface = CastPipeRenderTargetView(hRenderTargetView);
    union pipe_color_union clear_color;
+
+   if (!surface || !surface->texture) {
+      return;
+   }
 
    /*
     * DX10 always uses float clear color but gallium does not.
@@ -402,6 +407,7 @@ CreateDepthStencilView(
       break;
    default:
       ASSERT(0);
+      pipe_resource_reference(&desc.texture, NULL);
       return;
    }
 
@@ -518,11 +524,11 @@ ClearDepthStencilView(D3D10DDI_HDEVICE hDevice,                      // IN
    if (Flags & D3D10_DDI_CLEAR_STENCIL) {
       flags |= PIPE_CLEAR_STENCIL;
    }
-   if (!flags) {
+   if (!flags || !surface || !surface->texture) {
       return;
    }
 
-   if (surface && surface->texture && pDevice->fb.zsbuf.texture &&
+   if (pDevice->fb.zsbuf.texture &&
        pDevice->fb.width == pipe_surface_width(surface) &&
        pDevice->fb.height == pipe_surface_height(surface) &&
        PipeSurfaceEqual(&pDevice->fb.zsbuf, surface)) {
@@ -854,7 +860,8 @@ DestroyBlendState(D3D10DDI_HDEVICE hDevice,           // IN
       pDevice->bound_blend = NULL;
       pDevice->bound_blend_valid = false;
    }
-   pipe->delete_blend_state(pipe, pBlendState->handle);
+   if (pBlendState->handle)
+      pipe->delete_blend_state(pipe, pBlendState->handle);
 }
 
 
@@ -889,10 +896,17 @@ SetBlendState(D3D10DDI_HDEVICE hDevice,      // IN
    }
 
    struct pipe_blend_color color;
-   color.color[0] = pBlendFactor[0];
-   color.color[1] = pBlendFactor[1];
-   color.color[2] = pBlendFactor[2];
-   color.color[3] = pBlendFactor[3];
+   if (pBlendFactor) {
+      color.color[0] = pBlendFactor[0];
+      color.color[1] = pBlendFactor[1];
+      color.color[2] = pBlendFactor[2];
+      color.color[3] = pBlendFactor[3];
+   } else {
+      color.color[0] = 1.0f;
+      color.color[1] = 1.0f;
+      color.color[2] = 1.0f;
+      color.color[3] = 1.0f;
+   }
 
    if (!pDevice->bound_blend_color_valid ||
        memcmp(&pDevice->bound_blend_color, &color, sizeof(color)) != 0) {
@@ -959,8 +973,9 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
    struct pipe_framebuffer_state new_fb;
    memset(&new_fb, 0, sizeof new_fb);
 
-   for (unsigned i = 0; i < RTargets; ++i) {
-      RenderTargetView *rtv = CastRenderTargetView(phRenderTargetView[i]);
+   const unsigned num_rt = MIN2(RTargets, (unsigned)PIPE_MAX_COLOR_BUFS);
+   for (unsigned i = 0; i < num_rt; ++i) {
+      RenderTargetView *rtv = phRenderTargetView ? CastRenderTargetView(phRenderTargetView[i]) : NULL;
       struct pipe_surface *psurf = rtv ? &rtv->surface : NULL;
       pDevice->bound_rtvs[i] = rtv;
       if (psurf && psurf->texture) {
@@ -971,7 +986,7 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
       }
    }
 
-   for (unsigned i = RTargets; i < PIPE_MAX_COLOR_BUFS; ++i) {
+   for (unsigned i = num_rt; i < PIPE_MAX_COLOR_BUFS; ++i) {
       pDevice->bound_rtvs[i] = NULL;
    }
 
@@ -1228,8 +1243,10 @@ DestroyDepthStencilState(D3D10DDI_HDEVICE hDevice,                         // IN
    struct pipe_context *pipe = CastPipeContext(hDevice);
    DepthStencilState *pDepthStencilState = CastDepthStencilState(hDepthStencilState);
 
-   pipe->delete_depth_stencil_alpha_state(pipe, pDepthStencilState->handle);
-   pipe->delete_depth_stencil_alpha_state(pipe, pDepthStencilState->handle_no_zs);
+   if (pDepthStencilState->handle)
+      pipe->delete_depth_stencil_alpha_state(pipe, pDepthStencilState->handle);
+   if (pDepthStencilState->handle_no_zs)
+      pipe->delete_depth_stencil_alpha_state(pipe, pDepthStencilState->handle_no_zs);
 
    Device *pDevice = CastDevice(hDevice);
    if (pDevice->bound_dss == pDepthStencilState) {

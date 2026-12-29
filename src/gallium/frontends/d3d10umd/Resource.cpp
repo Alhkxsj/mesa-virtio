@@ -259,7 +259,14 @@ AllocateSurface(Device *d, Resource *r, HANDLE rt, const pipe_resource &t,
    v.bo_flags = VKB_BO_SCANOUT;
    v.width = t.width0;
    v.height = t.height0;
-   v.stride = (util_format_get_stride(t.format, v.width) + 255u) & ~255u;
+   if (v.width == 0 || v.height == 0 || v.width > 16384u || v.height > 16384u)
+      return E_INVALIDARG;
+   unsigned raw_stride = util_format_get_stride(t.format, v.width);
+   if (raw_stride == 0)
+      return DXGI_ERROR_UNSUPPORTED;
+   v.stride = (raw_stride + 255u) & ~255u;
+   if (v.stride == 0)
+      return DXGI_ERROR_UNSUPPORTED;
    v.bo_size = (uint64_t(v.stride) * v.height + 4095) & ~4095ull;
    v.format = r->Format;
    if (desc->pPrimaryDesc) {
@@ -427,8 +434,10 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
 
    if (!pResource->transfers) {
       pipe_resource_reference(&pResource->resource, nullptr);
-      if (pResource->runtime_allocation)
+      if (pResource->runtime_allocation) {
          ReleaseAllocation(CastDevice(hDevice), pResource->shared_runtime_resource);
+         pResource->runtime_allocation = 0;
+      }
       SetError(hDevice, E_OUTOFMEMORY);
       return;
    }
@@ -552,6 +561,7 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
    if (!r->transfers) {
       pipe_resource_reference(&r->resource, nullptr);
       ReleaseAllocation(CastDevice(hDevice), hRTResource.handle);
+      r->runtime_allocation = 0;
       SetError(hDevice, E_OUTOFMEMORY);
       return;
    }
@@ -586,17 +596,20 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
       pipe_so_target_reference(&pResource->so_target, NULL);
    }
 
-   for (UINT SubResource = 0; SubResource < pResource->NumSubResources; ++SubResource) {
-      if (pResource->transfers[SubResource]) {
-         if (pResource->buffer) {
-            pipe_buffer_unmap(pipe, pResource->transfers[SubResource]);
-         } else {
-            pipe_texture_unmap(pipe, pResource->transfers[SubResource]);
+   if (pResource->transfers) {
+      for (UINT SubResource = 0; SubResource < pResource->NumSubResources; ++SubResource) {
+         if (pResource->transfers[SubResource]) {
+            if (pResource->buffer) {
+               pipe_buffer_unmap(pipe, pResource->transfers[SubResource]);
+            } else {
+               pipe_texture_unmap(pipe, pResource->transfers[SubResource]);
+            }
+            pResource->transfers[SubResource] = NULL;
          }
-         pResource->transfers[SubResource] = NULL;
       }
+      free(pResource->transfers);
+      pResource->transfers = NULL;
    }
-   free(pResource->transfers);
 
    if (pResource->runtime_allocation) {
       struct pipe_fence_handle *fence = nullptr;
@@ -607,8 +620,10 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
       }
    }
    pipe_resource_reference(&pResource->resource, NULL);
-   if (pResource->runtime_allocation)
+   if (pResource->runtime_allocation) {
       ReleaseAllocation(CastDevice(hDevice), pResource->shared_runtime_resource);
+      pResource->runtime_allocation = 0;
+   }
 }
 
 
@@ -634,6 +649,11 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
 
    struct pipe_context *pipe = CastPipeContext(hDevice);
    Resource *pResource = CastResource(hResource);
+   if (!pResource || !pResource->resource || !pResource->transfers ||
+       !pMappedSubResource || SubResource >= pResource->NumSubResources) {
+      SetError(hDevice, E_INVALIDARG);
+      return;
+   }
    struct pipe_resource *resource = pResource->resource;
 
    unsigned usage;
@@ -719,7 +739,8 @@ ResourceUnmap(D3D10DDI_HDEVICE hDevice,      // IN
    struct pipe_context *pipe = CastPipeContext(hDevice);
    Resource *pResource = CastResource(hResource);
 
-   assert(SubResource < pResource->NumSubResources);
+   if (!pResource || !pResource->transfers || SubResource >= pResource->NumSubResources)
+      return;
 
    if (pResource->transfers[SubResource]) {
       if (pResource->buffer) {
@@ -813,9 +834,13 @@ ResourceCopy(D3D10DDI_HDEVICE hDevice,          // IN
    struct pipe_context *pipe = pDevice->pipe;
    Resource *pDstResource = CastResource(hDstResource);
    Resource *pSrcResource = CastResource(hSrcResource);
-   struct pipe_resource *dst_resource = pDstResource->resource;
-   struct pipe_resource *src_resource = pSrcResource->resource;
+   struct pipe_resource *dst_resource = pDstResource ? pDstResource->resource : NULL;
+   struct pipe_resource *src_resource = pSrcResource ? pSrcResource->resource : NULL;
    bool compatible;
+
+   if (!dst_resource || !src_resource) {
+      return;
+   }
 
    assert(dst_resource->target == src_resource->target);
    assert(dst_resource->width0 == src_resource->width0);
@@ -887,8 +912,12 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
    struct pipe_context *pipe = pDevice->pipe;
    Resource *pDstResource = CastResource(hDstResource);
    Resource *pSrcResource = CastResource(hSrcResource);
-   struct pipe_resource *dst_resource = pDstResource->resource;
-   struct pipe_resource *src_resource = pSrcResource->resource;
+   struct pipe_resource *dst_resource = pDstResource ? pDstResource->resource : NULL;
+   struct pipe_resource *src_resource = pSrcResource ? pSrcResource->resource : NULL;
+
+   if (!dst_resource || !src_resource) {
+      return;
+   }
 
    unsigned dst_level = DstSubResource % (dst_resource->last_level + 1);
    unsigned dst_layer = DstSubResource / (dst_resource->last_level + 1);
@@ -897,6 +926,11 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
 
    struct pipe_box src_box;
    if (pSrcBox) {
+      if (pSrcBox->right <= pSrcBox->left ||
+          pSrcBox->bottom <= pSrcBox->top ||
+          pSrcBox->back <= pSrcBox->front) {
+         return;
+      }
       src_box.x = pSrcBox->left;
       src_box.y = pSrcBox->top;
       src_box.z = pSrcBox->front + src_layer;
@@ -1027,12 +1061,21 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
 
    struct pipe_context *pipe = pDevice->pipe;
    Resource *pDstResource = CastResource(hDstResource);
-   struct pipe_resource *dst_resource = pDstResource->resource;
+   struct pipe_resource *dst_resource = pDstResource ? pDstResource->resource : NULL;
+
+   if (!dst_resource || !pSysMemUP) {
+      return;
+   }
 
    unsigned level;
    struct pipe_box box;
 
    if (pDstBox) {
+      if (pDstBox->right <= pDstBox->left ||
+          pDstBox->bottom <= pDstBox->top ||
+          pDstBox->back <= pDstBox->front) {
+         return;
+      }
       UINT DstMipLevels = dst_resource->last_level + 1;
       level = DstSubResource % DstMipLevels;
       unsigned dst_layer = DstSubResource / DstMipLevels;

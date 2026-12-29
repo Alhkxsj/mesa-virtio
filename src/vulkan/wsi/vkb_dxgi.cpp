@@ -1,6 +1,6 @@
 #include "vkb_dxgi.h"
 #include <d3d11.h>
-#include <dxgi1_4.h>
+#include <dxgi1_5.h>
 #include <wrl/client.h>
 #include <new>
 
@@ -14,6 +14,7 @@ struct vkb_display {
    ComPtr<IDXGISwapChain1> chain;
    ComPtr<ID3D11Query> done;
    D3D11_TEXTURE2D_DESC texture;
+   BOOL allow_tearing;
 };
 
 struct vkb_frame {
@@ -72,6 +73,15 @@ init_display(vkb_display *d, HWND window, UINT width, UINT height, BOOL rgba, UI
    t.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
    t.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
 
+   ComPtr<IDXGIFactory5> factory5;
+   if (SUCCEEDED(factory.As(&factory5))) {
+      BOOL allow_tearing = FALSE;
+      if (SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+                                                  &allow_tearing,
+                                                  static_cast<UINT>(sizeof(allow_tearing)))))
+         d->allow_tearing = allow_tearing;
+   }
+
    DXGI_SWAP_CHAIN_DESC1 desc = {};
    desc.Width = width;
    desc.Height = height;
@@ -81,6 +91,8 @@ init_display(vkb_display *d, HWND window, UINT width, UINT height, BOOL rgba, UI
    desc.BufferCount = 2;
    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+   if (d->allow_tearing)
+      desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
    return factory->CreateSwapChainForHwnd(d->device.Get(), window, &desc,
                                           nullptr, nullptr, &d->chain);
 }
@@ -89,7 +101,8 @@ vkb_display *
 vkb_display_create(HWND window, UINT width, UINT height, BOOL rgba, UINT64 luid)
 {
    static thread_local bool creating;
-   if (creating || !luid)
+   if (creating || !window || !width || !height ||
+       width > 16384u || height > 16384u || !luid)
       return nullptr;
    creating = true;
    auto d = new (std::nothrow) vkb_display{};
@@ -106,7 +119,8 @@ vkb_display_retire(vkb_display *d)
 {
    if (d) {
       d->chain.Reset();
-      d->context->Flush();
+      if (d->context)
+         d->context->Flush();
    }
 }
 
@@ -127,6 +141,9 @@ vkb_display_destroy(vkb_display *d)
 vkb_frame *
 vkb_frame_create(vkb_display *d, HANDLE *handle)
 {
+   if (!d || !d->device || !handle)
+      return nullptr;
+   *handle = nullptr;
    auto f = new (std::nothrow) vkb_frame{};
    ComPtr<IDXGIResource1> resource;
    if (!f || FAILED(d->device->CreateTexture2D(&d->texture, nullptr, &f->texture)) ||
@@ -148,7 +165,7 @@ vkb_frame_destroy(vkb_frame *frame)
 HRESULT
 vkb_flip(vkb_display *d, vkb_frame *frame, UINT interval)
 {
-   if (!d->chain)
+   if (!d || !frame || !d->chain || !d->context || !d->done || !frame->texture)
       return DXGI_ERROR_INVALID_CALL;
    ComPtr<ID3D11Texture2D> back;
    HRESULT hr = d->chain->GetBuffer(0, IID_PPV_ARGS(&back));
@@ -158,10 +175,23 @@ vkb_flip(vkb_display *d, vkb_frame *frame, UINT interval)
    d->context->End(d->done.Get());
    d->context->Flush();
    ULONGLONG start = GetTickCount64();
+   unsigned spins = 0;
    while ((hr = d->context->GetData(d->done.Get(), nullptr, 0, 0)) == S_FALSE) {
-      if (GetTickCount64() - start > 5000)
+      ULONGLONG elapsed = GetTickCount64() - start;
+      if (elapsed > 5000ULL)
          return DXGI_ERROR_DEVICE_HUNG;
-      SwitchToThread();
+      if (elapsed > 100ULL && d->device) {
+         HRESULT removed = d->device->GetDeviceRemovedReason();
+         if (FAILED(removed))
+            return removed;
+      }
+      if (spins < 32u) {
+         ++spins;
+         SwitchToThread();
+      } else {
+         Sleep(1);
+      }
    }
-   return FAILED(hr) ? hr : d->chain->Present(interval, 0);
+   UINT flags = (interval == 0 && d->allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+   return FAILED(hr) ? hr : d->chain->Present(interval, flags);
 }

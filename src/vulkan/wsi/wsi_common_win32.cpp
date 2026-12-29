@@ -192,6 +192,9 @@ wsi_win32_surface_get_capabilities(VkIcdSurfaceBase *surf,
        * expose more than two image per swapchain.
        */
       caps->surfaceCapabilities.minImageCount = caps->surfaceCapabilities.maxImageCount = 2;
+   } else if (!wsi_device->sw && wsi_device->win32.shared_d3d11_luid) {
+      caps->surfaceCapabilities.minImageCount = 2;
+      caps->surfaceCapabilities.maxImageCount = 0;
    } else {
       caps->surfaceCapabilities.minImageCount = 1;
       /* Software callbacke, there is no real maximum */
@@ -404,6 +407,10 @@ wsi_win32_surface_get_formats2(VkIcdSurfaceBase *icd_surface,
 static const VkPresentModeKHR present_modes_gdi[] = {
    VK_PRESENT_MODE_FIFO_KHR,
 };
+static const VkPresentModeKHR present_modes_vkb[] = {
+   VK_PRESENT_MODE_IMMEDIATE_KHR,
+   VK_PRESENT_MODE_FIFO_KHR,
+};
 static const VkPresentModeKHR present_modes_dxgi[] = {
    VK_PRESENT_MODE_IMMEDIATE_KHR,
    VK_PRESENT_MODE_MAILBOX_KHR,
@@ -418,12 +425,15 @@ wsi_win32_surface_get_present_modes(VkIcdSurfaceBase *surface,
 {
    const VkPresentModeKHR *array;
    size_t array_size;
-   if (wsi_device->sw || !wsi_device->win32.get_d3d12_command_queue) {
-      array = present_modes_gdi;
-      array_size = ARRAY_SIZE(present_modes_gdi);
-   } else {
+   if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
       array = present_modes_dxgi;
       array_size = ARRAY_SIZE(present_modes_dxgi);
+   } else if (!wsi_device->sw && wsi_device->win32.shared_d3d11_luid) {
+      array = present_modes_vkb;
+      array_size = ARRAY_SIZE(present_modes_vkb);
+   } else {
+      array = present_modes_gdi;
+      array_size = ARRAY_SIZE(present_modes_gdi);
    }
 
    if (pPresentModes == NULL) {
@@ -646,6 +656,8 @@ wsi_win32_swapchain_destroy(struct wsi_swapchain *drv_chain,
    struct wsi_win32_swapchain *chain =
       (struct wsi_win32_swapchain *) drv_chain;
 
+   vkb_display_retire(chain->display);
+
    for (uint32_t i = 0; i < chain->base.image_count; i++)
       wsi_win32_image_finish(chain, allocator, &chain->images[i]);
 
@@ -863,9 +875,14 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
       HRESULT hr = vkb_flip(chain->display, image->frame,
                             chain->base.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? 0 : 1);
       wsi_win32_set_image_idle(chain, image);
-      if (FAILED(hr))
-         chain->status = hr == DXGI_ERROR_DEVICE_REMOVED ? VK_ERROR_DEVICE_LOST :
-                                                          VK_ERROR_SURFACE_LOST_KHR;
+      if (FAILED(hr)) {
+         if (hr == DXGI_ERROR_DEVICE_REMOVED ||
+             hr == DXGI_ERROR_DEVICE_RESET ||
+             hr == DXGI_ERROR_DEVICE_HUNG)
+            chain->status = VK_ERROR_DEVICE_LOST;
+         else
+            chain->status = VK_ERROR_SURFACE_LOST_KHR;
+      }
       return chain->status;
    }
 
