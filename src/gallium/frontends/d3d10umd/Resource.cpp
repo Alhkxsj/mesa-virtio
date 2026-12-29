@@ -220,7 +220,7 @@ ImportSurface(Device *d, Resource *r, HANDLE rt, D3DKMT_HANDLE id,
 {
    vkb_surface_pkt q = {};
    q.allocation = id;
-   if (!id || !Escape(d, VKB_ESC_SURFACE_QUERY, q) || q.allocation != id ||
+   if (!d->KTCallbacks.pfnDeallocateCb || !id || !Escape(d, VKB_ESC_SURFACE_QUERY, q) || q.allocation != id ||
        !q.width || !q.height || q.width > 16384 || q.height > 16384 ||
        q.size < uint64_t(q.stride) * q.height ||
        (expected && (expected->width != q.width || expected->height != q.height ||
@@ -442,6 +442,14 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
    pResource->transfers = (struct pipe_transfer **)calloc(pResource->NumSubResources,
                                                           sizeof *pResource->transfers);
 
+   if (!pResource->transfers) {
+      pipe_resource_reference(&pResource->resource, nullptr);
+      if (pResource->runtime_allocation)
+         ReleaseAllocation(CastDevice(hDevice), pResource->shared_runtime_resource);
+      SetError(hDevice, E_OUTOFMEMORY);
+      return;
+   }
+
    if (pCreateResource->pInitialDataUP) {
       if (pResource->buffer) {
          assert(pResource->NumSubResources == 1);
@@ -560,6 +568,7 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
    r->transfers = (pipe_transfer **)calloc(1, sizeof(*r->transfers));
    if (!r->transfers) {
       pipe_resource_reference(&r->resource, nullptr);
+      ReleaseAllocation(CastDevice(hDevice), hRTResource.handle);
       SetError(hDevice, E_OUTOFMEMORY);
       return;
    }
@@ -1126,4 +1135,3 @@ CreateResource11(D3D10DDI_HDEVICE hDevice,                                // IN
       pResource->structure_byte_stride = pCreateResource->ByteStride;
    }
 }
-

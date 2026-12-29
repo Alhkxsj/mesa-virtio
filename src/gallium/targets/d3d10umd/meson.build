@@ -6,7 +6,7 @@ shared_library(
   ],
   link_whole : libd3d10umd,
   link_with : [libgallium, libgalliumvl_stub],
-  dependencies : [dep_ws2_32, idep_nir, idep_mesautil, driver_panfrost],
+  dependencies : [dep_ws2_32, idep_nir, idep_mesautil, idep_xmlconfig, driver_panfrost],
   name_prefix : '',
   install : true,
 )
