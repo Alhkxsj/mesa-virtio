@@ -247,7 +247,7 @@ struct Shader_xlate {
       uint writemask;
       uint siv_name;
       bool overloaded;
-      struct ureg_src reg = {0};
+      struct ureg_src reg;
    } inputs[SHADER_MAX_INPUTS];
 
    struct {
