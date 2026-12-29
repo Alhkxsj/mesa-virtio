@@ -38,6 +38,7 @@
 #include "Debug.h"
 
 #include "util/u_memory.h"
+#include "compiler/glsl_types.h"
 
 
 EXTERN_C struct pipe_screen *
@@ -79,8 +80,10 @@ OpenAdapterCommon(__inout D3D10DDIARG_OPENADAPTER *pOpenData)   // IN
    }
 
    pAdaptor->runtime = pOpenData->hRTAdapter.handle;
+   glsl_type_singleton_init_or_ref();
    pAdaptor->screen = d3d10_create_screen();
    if (!pAdaptor->screen) {
+      glsl_type_singleton_decref();
       free(pAdaptor);
       --numAdapters;
       return E_OUTOFMEMORY;
@@ -270,6 +273,7 @@ CloseAdapter(D3D10DDI_HADAPTER hAdapter)  // IN
    Adapter *pAdapter = CastAdapter(hAdapter);
    struct pipe_screen *screen = pAdapter->screen;
    screen->destroy(screen);
+   glsl_type_singleton_decref();
    free(pAdapter);
 
    --numAdapters;
