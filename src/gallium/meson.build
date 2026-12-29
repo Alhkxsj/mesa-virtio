@@ -241,6 +241,10 @@ if with_platform_windows
       winsys_d3d12_wgl = declare_dependency()
     endif
     subdir('targets/wgl')
+    if with_gallium_panfrost
+      subdir('frontends/d3d10umd')
+      subdir('targets/d3d10umd')
+    endif
     subdir('targets/libgl-gdi')
   endif
 endif

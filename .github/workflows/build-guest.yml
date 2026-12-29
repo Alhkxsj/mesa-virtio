@@ -161,6 +161,7 @@ jobs:
           name: virtio-kbase-win-arm64-panvk
           path: |
             dist-win-arm64/vulkan_panfrost.dll
+            dist-win-arm64/vkbase_d3d11.dll
             dist-win-arm64/panfrost_icd.aarch64.json
           if-no-files-found: error
           retention-days: 14

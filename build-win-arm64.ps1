@@ -174,8 +174,18 @@ if (-not (Test-Path (Join-Path $mesonBuild "build.ninja"))) {
 if ($WithWgl) {
     $target = "src/gallium/targets/wgl/libgallium_wgl.dll"
     $glTarget = "src/gallium/targets/libgl-gdi/opengl32.dll"
-    ninja -C $mesonBuild -k 8 $target $glTarget
+    $ddiTarget = "src/gallium/targets/d3d10umd/vkbase_d3d11.dll"
+    ninja -C $mesonBuild -k 8 $target $glTarget $ddiTarget
     if ($LASTEXITCODE -ne 0) { throw "WGL build failed" }
+    $ddi = Join-Path $mesonBuild $ddiTarget
+    $ddiHeaders = & dumpbin /nologo /headers $ddi | Out-String
+    $ddiExports = & dumpbin /nologo /exports $ddi | Out-String
+    if ($ddiHeaders -notmatch 'machine \(ARM64\)' -or
+        $ddiExports -notmatch '\bOpenAdapter10\b' -or
+        $ddiExports -notmatch '\bOpenAdapter10_2\b') {
+        throw "D3D ARM64 architecture or DDI export check failed"
+    }
+    Copy-Item -Force $ddi $OutDir
     $wgl = Join-Path $mesonBuild $target
     $headers = & dumpbin /nologo /headers $wgl | Out-String
     $exports = & dumpbin /nologo /exports $wgl | Out-String
