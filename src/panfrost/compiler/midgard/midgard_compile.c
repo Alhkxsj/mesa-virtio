@@ -4,13 +4,15 @@
  * SPDX-License-Identifier: MIT
  */
 
+#ifndef _WIN32
 #include <err.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#endif
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <sys/types.h>
 
 #include "compiler/glsl/glsl_to_nir.h"

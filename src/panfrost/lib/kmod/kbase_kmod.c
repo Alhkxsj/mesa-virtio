@@ -10,12 +10,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <linux/dma-heap.h>
+#else
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #include "drm-uapi/mali_kbase_ioctl.h"
 #include "kbase_kmod.h"
@@ -156,6 +161,9 @@ kbase_cntfrq(void)
    uint64_t frequency;
    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
    return frequency;
+#elif defined(_WIN32)
+   LARGE_INTEGER frequency = {0};
+   return QueryPerformanceFrequency(&frequency) ? (uint64_t)frequency.QuadPart : 0;
 #else
    return 0;
 #endif
@@ -292,6 +300,7 @@ kbase_kmod_parse_props(const uint8_t *buf, size_t size,
    return true;
 }
 
+#ifndef _WIN32
 static uint8_t *
 kbase_get_gpuprops(int fd, size_t *out_size)
 {
@@ -345,6 +354,7 @@ kbase_is_mtk_platform(void)
    }
    return false;
 }
+#endif /* !_WIN32 */
 
 static struct pan_kmod_dev *
 kbase_kmod_dev_create(int fd, uint32_t flags,
@@ -427,7 +437,10 @@ kbase_kmod_dev_create(int fd, uint32_t flags,
       return &dev->base;
    }
 #endif
-
+#ifdef _WIN32
+   errno = ENODEV;
+   return NULL;
+#else
    struct kbase_ioctl_version_check ver = {0};
    bool is_csf = ioctl(fd, KBASE_IOCTL_VERSION_CHECK_CSF, &ver) == 0;
    if (!is_csf) {
@@ -615,8 +628,10 @@ kbase_kmod_dev_create(int fd, uint32_t flags,
     * so ordinary allocations keep the old behaviour and never touch it.
     * PANVK_KBASE_DMA_HEAP=0 disables it, or names a different heap. */
    return &dev->base;
+#endif /* !_WIN32 */
 }
 
+#ifndef _WIN32
 static int
 kbase_kmod_open_dma_heap_internal(bool *is_uncached_out, bool log_error)
 {
@@ -679,6 +694,7 @@ kbase_kmod_open_dma_heap(struct kbase_kmod_dev *dev)
       dev->dma_heap_uncached = uncached;
    return fd;
 }
+#endif /* !_WIN32 */
 
 static bool kbase_bo_cache_purge(struct kbase_kmod_dev *dev,
                                  const struct pan_kmod_vm *vm);
@@ -695,8 +711,10 @@ kbase_kmod_dev_destroy(struct pan_kmod_dev *base)
    kbase_delay_free_drain(dev, NULL, true);
    simple_mtx_destroy(&dev->delay_free.lock);
    simple_mtx_destroy(&dev->bo_cache.lock);
+#ifndef _WIN32
    if (dev->dma_heap_fd >= 0)
       close(dev->dma_heap_fd);
+#endif
 #ifdef HAVE_KBASE_VDRM
    if (dev->virtio) {
       util_sparse_array_finish(&dev->prime_to_bo);
@@ -704,8 +722,12 @@ kbase_kmod_dev_destroy(struct pan_kmod_dev *base)
       dev->virtio = NULL;
    } else
 #endif
+#ifndef _WIN32
    if (dev->tracking_page)
       munmap(dev->tracking_page, KBASE_PAGE_SIZE);
+#else
+   (void)dev->tracking_page;
+#endif
    pan_kmod_dev_cleanup(base);
    simple_mtx_destroy(&dev->jit_lock);
    pan_kmod_free(allocator, dev);
@@ -721,6 +743,7 @@ kbase_kmod_dev_query_user_va_range(const struct pan_kmod_dev *dev)
    };
 }
 
+#ifndef _WIN32
 static uint64_t
 to_kbase_mem_flags(const struct pan_kmod_dev *dev, uint32_t flags)
 {
@@ -798,6 +821,7 @@ kbase_kmod_bo_alloc_dmabuf(struct pan_kmod_dev *base, uint64_t size,
    }
    return bo;
 }
+#endif /* !_WIN32 */
 
 static inline unsigned
 kbase_bo_cache_bucket_index(uint64_t size)
@@ -849,6 +873,7 @@ kbase_kmod_bo_destroy_now(struct kbase_kmod_bo *bo)
 {
    struct pan_kmod_bo *base = &bo->base;
    kbase_kmod_bo_clean_cpu_cache(bo);
+#ifndef _WIN32
    if (bo->dmabuf_cpu)
       munmap(bo->dmabuf_cpu, base->size);
    if (bo->cpu_ptr)
@@ -859,6 +884,7 @@ kbase_kmod_bo_destroy_now(struct kbase_kmod_bo *bo)
    }
    if (bo->dmabuf_fd >= 0)
       close(bo->dmabuf_fd);
+#endif
    pan_kmod_dev_free(base->dev, bo);
 }
 
@@ -954,6 +980,7 @@ kbase_bo_cache_purge(struct kbase_kmod_dev *dev, const struct pan_kmod_vm *vm)
    return purged;
 }
 
+#ifndef _WIN32
 static struct kbase_kmod_bo *
 kbase_bo_cache_fetch(struct kbase_kmod_dev *dev, struct pan_kmod_vm *vm,
                      uint64_t size, uint32_t flags)
@@ -980,6 +1007,7 @@ kbase_bo_cache_fetch(struct kbase_kmod_dev *dev, struct pan_kmod_vm *vm,
    simple_mtx_unlock(&dev->bo_cache.lock);
    return hit;
 }
+#endif
 
 static bool
 kbase_bo_cache_put(struct kbase_kmod_dev *dev, struct kbase_kmod_bo *bo)
@@ -1144,6 +1172,10 @@ kbase_kmod_bo_alloc(struct pan_kmod_dev *base, struct pan_kmod_vm *vm,
       return &bo->base;
    }
 #endif
+#ifdef _WIN32
+   errno = ENOSYS;
+   return NULL;
+#else
    if (!vm && !(flags & (PAN_KMOD_BO_FLAG_EXECUTABLE |
                         PAN_KMOD_BO_FLAG_ALLOC_ON_FAULT |
                         PAN_KMOD_BO_FLAG_NO_MMAP |
@@ -1287,6 +1319,7 @@ error: {
    errno = error;
    return NULL;
 }
+#endif /* !_WIN32 */
 }
 
 static void
@@ -1353,6 +1386,7 @@ kbase_kmod_bo_free(struct pan_kmod_bo *base)
    kbase_kmod_bo_destroy_now(bo);
 }
 
+#ifndef _WIN32
 static int
 kbase_mem_import_ioctl(int fd, bool pbha, uint64_t flags, int *handle_fd,
                        uint64_t *out_flags, uint64_t *out_gpu_va,
@@ -1387,8 +1421,9 @@ kbase_mem_import_ioctl(int fd, bool pbha, uint64_t flags, int *handle_fd,
    *out_pages = req.out.va_pages;
    return 0;
 }
+#endif /* !_WIN32 */
 
-#ifdef HAVE_KBASE_VDRM
+#if defined(HAVE_KBASE_VDRM) && !defined(_WIN32)
 static struct pan_kmod_bo *
 kbase_kmod_import_prime(struct kbase_kmod_dev *dev, int fd)
 {
@@ -1468,6 +1503,11 @@ kbase_kmod_bo_import(struct pan_kmod_dev *base, int fd)
    }
 
    struct kbase_kmod_dev *dev = container_of(base, struct kbase_kmod_dev, base);
+#ifdef _WIN32
+   (void)dev;
+   errno = ENOTSUP;
+   return NULL;
+#else
 #ifdef HAVE_KBASE_VDRM
    if (dev->virtio)
       return kbase_kmod_import_prime(dev, fd);
@@ -1637,6 +1677,7 @@ error: {
    errno = error;
    return NULL;
    }
+#endif /* !_WIN32 */
 }
 
 static int
@@ -1669,12 +1710,18 @@ kbase_kmod_bo_export(struct pan_kmod_bo *base)
    }
 #endif
 
+#ifdef _WIN32
+   (void)bo;
+   errno = ENOTSUP;
+   return -1;
+#else
    if (bo->dmabuf_fd < 0) {
       errno = ENOTSUP;
       return -1;
    }
 
    return fcntl(bo->dmabuf_fd, F_DUPFD_CLOEXEC, 3);
+#endif
 }
 
 static void *
@@ -1780,6 +1827,10 @@ kbase_kmod_dev_set_bo_cache_max_bytes(struct pan_kmod_dev *base,
 bool
 kbase_kmod_dev_dma_heap_is_uncached(const struct pan_kmod_dev *dev)
 {
+#ifdef _WIN32
+   (void)dev;
+   return false;
+#else
    if (!dev || dev->ops != &kbase_kmod_ops)
       return false;
    const struct kbase_kmod_dev *kdev =
@@ -1810,6 +1861,7 @@ kbase_kmod_dev_dma_heap_is_uncached(const struct pan_kmod_dev *dev)
          return candidates[i].uncached;
    }
    return false;
+#endif /* !_WIN32 */
 }
 
 bool
@@ -1842,6 +1894,11 @@ kbase_kmod_dev_reopen(const struct pan_kmod_dev *physical, uint32_t flags,
       return NULL;
    }
 
+#ifdef _WIN32
+   flags |= physical->flags;
+   flags &= ~PAN_KMOD_DEV_FLAG_OWNS_FD;
+   return kbase_kmod_dev_create(-1, flags, allocator);
+#else
    char path[64];
    int length = snprintf(path, sizeof(path), "/proc/self/fd/%d", physical->fd);
    if (length < 0 || (size_t)length >= sizeof(path)) {
@@ -1863,6 +1920,7 @@ kbase_kmod_dev_reopen(const struct pan_kmod_dev *physical, uint32_t flags,
       errno = error;
    }
    return dev;
+#endif
 }
 
 uint64_t
@@ -2010,6 +2068,10 @@ kbase_kmod_bo_sync(struct pan_kmod_bo *bo, uint64_t offset, uint64_t size,
       return 0;
    }
 #endif
+#ifdef _WIN32
+   errno = ENOSYS;
+   return -1;
+#else
    struct kbase_ioctl_mem_sync req = {
       .handle = kbo->gpu_va,
       .user_addr = (uintptr_t)cpu_ptr + offset,
@@ -2018,6 +2080,7 @@ kbase_kmod_bo_sync(struct pan_kmod_bo *bo, uint64_t offset, uint64_t size,
                  BASE_SYNCSET_OP_MSYNC : BASE_SYNCSET_OP_CSYNC,
    };
    return ioctl(bo->dev->fd, KBASE_IOCTL_MEM_SYNC, &req);
+#endif
 }
 
 static int
@@ -2048,6 +2111,10 @@ kbase_kmod_flush_bo_map_syncs(struct pan_kmod_dev *dev)
       return 0;
    }
 #endif
+#ifdef _WIN32
+   errno = ENOSYS;
+   return -1;
+#else
    util_dynarray_foreach(&dev->pending_bo_syncs.array,
                          struct pan_kmod_deferred_bo_sync, sync) {
       struct kbase_kmod_bo *bo =
@@ -2068,6 +2135,7 @@ kbase_kmod_flush_bo_map_syncs(struct pan_kmod_dev *dev)
          return -1;
    }
    return 0;
+#endif
 }
 
 int
@@ -2108,6 +2176,11 @@ kbase_kmod_jit_init(struct pan_kmod_dev *base, uint64_t va_pages,
       return identical ? 0 : -1;
    }
 
+#ifdef _WIN32
+   simple_mtx_unlock(&dev->jit_lock);
+   errno = ENOSYS;
+   return -1;
+#else
    struct kbase_ioctl_mem_jit_init req = {
       .va_pages = va_pages,
       .max_allocations = max_allocations,
@@ -2125,6 +2198,7 @@ kbase_kmod_jit_init(struct pan_kmod_dev *base, uint64_t va_pages,
    dev->jit_initialized = true;
    simple_mtx_unlock(&dev->jit_lock);
    return 0;
+#endif
 }
 
 struct kbase_kmod_heap *
@@ -2177,6 +2251,11 @@ kbase_kmod_heap_create(struct pan_kmod_dev *base, struct pan_kmod_vm *vm,
       return heap;
    }
 #endif
+#ifdef _WIN32
+   pan_kmod_dev_free(base, heap);
+   errno = ENOSYS;
+   return NULL;
+#else
    if (with_buf_desc) {
       /* 分块堆的缓冲描述符区域：固件往里写囤积分块、内核回收时读它
        * （kbasep_is_buffer_descriptor_region_suitable 要求：CPU_RD、非收缩、
@@ -2261,6 +2340,7 @@ kbase_kmod_heap_create(struct pan_kmod_dev *base, struct pan_kmod_vm *vm,
    heap->context = context;
    heap->first_chunk = first_chunk;
    return heap;
+#endif /* !_WIN32 */
 }
 
 int
@@ -2280,6 +2360,10 @@ kbase_kmod_heap_destroy(struct kbase_kmod_heap *heap)
       return 0;
    }
 #endif
+#ifdef _WIN32
+   errno = ENOSYS;
+   return -1;
+#else
    struct kbase_ioctl_cs_tiler_heap_term req = {.gpu_heap_va = heap->context};
    if (ioctl(heap->dev->base.fd, KBASE_IOCTL_CS_TILER_HEAP_TERM, &req))
       return -1;
@@ -2287,6 +2371,7 @@ kbase_kmod_heap_destroy(struct kbase_kmod_heap *heap)
       pan_kmod_bo_put(heap->buf_desc_bo);
    pan_kmod_dev_free(&heap->dev->base, heap);
    return 0;
+#endif
 }
 
 uint64_t
@@ -2347,6 +2432,10 @@ kbase_kmod_alias_create(struct pan_kmod_bo *base, uint64_t size, uint32_t count)
       }
    }
 #endif
+#ifdef _WIN32
+   errno = ENOSYS;
+   return NULL;
+#else
    struct kbase_kmod_bo *bo = container_of(base, struct kbase_kmod_bo, base);
    if (!(bo->memory_flags & BASE_MEM_SAME_VA)) {
       errno = EINVAL;
@@ -2422,6 +2511,7 @@ fail: {
       errno = error;
       return NULL;
    }
+#endif /* !_WIN32 */
 }
 
 int
@@ -2445,12 +2535,17 @@ kbase_kmod_alias_destroy(struct kbase_kmod_alias *alias)
       return 0;
    }
 #endif
+#ifdef _WIN32
+   errno = ENOSYS;
+   return -1;
+#else
    if (munmap(alias->mapping, alias->size))
       return -1;
    struct pan_kmod_dev *dev = alias->bo->dev;
    pan_kmod_bo_put(alias->bo);
    pan_kmod_dev_free(dev, alias);
    return 0;
+#endif
 }
 
 int
@@ -2472,6 +2567,10 @@ kbase_kmod_get_timestamp(const struct pan_kmod_dev *dev, uint64_t *timestamp)
       return 0;
    }
 #endif
+#ifdef _WIN32
+   errno = ENOSYS;
+   return -1;
+#else
    union kbase_ioctl_get_cpu_gpu_timeinfo ti = {
       .in.request_flags = BASE_TIMEINFO_TIMESTAMP_FLAG,
    };
@@ -2479,6 +2578,7 @@ kbase_kmod_get_timestamp(const struct pan_kmod_dev *dev, uint64_t *timestamp)
       return -1;
    *timestamp = ti.out.timestamp;
    return 0;
+#endif
 }
 
 int

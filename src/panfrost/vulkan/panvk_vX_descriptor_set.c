@@ -9,7 +9,9 @@
 #include <fcntl.h>
 #include <stdbool.h>
 #include <string.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #include "util/mesa-blake3.h"
 #include "vk_acceleration_structure.h"

@@ -298,7 +298,7 @@ PRAGMA_DIAGNOSTIC_PUSH
 PRAGMA_DIAGNOSTIC_ERROR(-Wpadded)
 struct pan_varying_layout {
    uint8_t count;
-   enum pan_varying_knowledge known;
+   uint8_t known;
    /* Size of the generic section, in bytes */
    uint16_t generic_size_B;
 

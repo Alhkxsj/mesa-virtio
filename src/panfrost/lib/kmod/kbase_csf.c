@@ -5,18 +5,22 @@
 
 #include <errno.h>
 #include <inttypes.h>
-#include <poll.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
 #include <time.h>
 #include "c11/threads.h"
+#ifndef _WIN32
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <unistd.h>
+#else
+#include "util/os_time.h"
+#endif
 
 #include "drm-uapi/mali_kbase_ioctl.h"
 #include "drm-uapi/panthor_drm.h"
@@ -107,7 +111,9 @@ struct kbase_csf_queue {
    uint64_t diag_write_seq;
 };
 
+#ifndef _WIN32
 static void diag_ring_alloc(const struct kbase_csf_queue *q);
+#endif
 static void group_unref_locked(struct kbase_csf_group *group);
 
 static bool
@@ -126,7 +132,15 @@ ctx_mark_lost(struct kbase_csf_context *ctx)
 static int
 csf_ioctl(struct kbase_csf_context *ctx, unsigned long request, void *arg)
 {
+#ifdef _WIN32
+   (void)ctx;
+   (void)request;
+   (void)arg;
+   errno = ENOSYS;
+   return -1;
+#else
    return ioctl(ctx->dev->fd, request, arg);
+#endif
 }
 
 int
@@ -145,8 +159,10 @@ kbase_csf_event_signal(struct kbase_csf_context *ctx)
 static void
 context_destroy(struct kbase_csf_context *ctx)
 {
+#ifndef _WIN32
    if (ctx->reg_page && ctx->reg_page != MAP_FAILED)
       munmap(ctx->reg_page, CSF_PAGE_SIZE);
+#endif
    if (ctx->vm)
       pan_kmod_vm_destroy(ctx->vm);
    if (ctx->dev)
@@ -206,6 +222,10 @@ kbase_csf_context_create(struct pan_kmod_dev *dev)
    }
 #endif
 
+#ifdef _WIN32
+   errno = ENODEV;
+   goto fail;
+#else
    union kbase_ioctl_cs_get_glb_iface req = {0};
    if (csf_ioctl(ctx, KBASE_IOCTL_CS_GET_GLB_IFACE, &req))
       goto fail;
@@ -288,6 +308,7 @@ kbase_csf_context_create(struct pan_kmod_dev *dev)
       goto fail;
    }
    return ctx;
+#endif /* !_WIN32 */
 
 fail: {
    int error = errno ? errno : EIO;
@@ -377,7 +398,9 @@ kbase_csf_context_get_csif(struct kbase_csf_context *ctx,
    return 0;
 }
 
+#ifndef _WIN32
 static int check_notifications(struct kbase_csf_context *ctx);
+#endif
 static uint64_t monotonic_ns(void);
 
 static inline uint64_t
@@ -395,7 +418,8 @@ csf_fast_ticks_from_ns(uint64_t ns)
 {
 #if defined(__aarch64__)
    uint64_t frq = kbase_arch_cntfrq();
-   uint64_t ticks = (uint64_t)(((__uint128_t)ns * frq) / 1000000000ull);
+   uint64_t ticks = (ns / 1000000000ull) * frq +
+                    ((ns % 1000000000ull) * frq) / 1000000000ull;
    return ticks ? ticks : 1ull;
 #else
    return ns;
@@ -459,6 +483,10 @@ kbase_csf_context_status(struct kbase_csf_context *ctx)
    }
 #endif
 
+#ifdef _WIN32
+   errno = ENOSYS;
+   return -1;
+#else
    if (mtx_trylock(&ctx->reader_lock) != thrd_success)
       return 0;
 
@@ -489,6 +517,7 @@ kbase_csf_context_status(struct kbase_csf_context *ctx)
    }
    mtx_unlock(&ctx->reader_lock);
    return 0;
+#endif /* !_WIN32 */
 }
 
 static void
@@ -631,6 +660,7 @@ virtio_stop_failed:
       queue->group = NULL;
       group_unref_locked(group);
    }
+#ifndef _WIN32
    if (queue->user_io &&
        munmap(queue->user_io, BASEP_QUEUE_NR_MMAP_USER_PAGES * CSF_PAGE_SIZE)) {
       int error = errno;
@@ -640,6 +670,7 @@ virtio_stop_failed:
       errno = error;
       return -1;
    }
+#endif
    queue->user_io = NULL;
    atomic_store_explicit(&queue->cancelled, true, memory_order_release);
    mtx_unlock(&ctx->lock);
@@ -950,6 +981,10 @@ queue_create_common(struct kbase_csf_context *ctx,
    }
 #endif
 
+#ifdef _WIN32
+   errno = ENOSYS;
+   goto fail;
+#else
    const uint32_t io_coh =
       ctx->dev->props.supported_bo_flags & PAN_KMOD_BO_FLAG_IO_COHERENT;
    queue->ring = pan_kmod_bo_alloc(ctx->dev, ctx->vm, ring_size,
@@ -1037,6 +1072,7 @@ queue_create_common(struct kbase_csf_context *ctx,
                                           user_io_offset +
                                           CS_USER_IO_OUTPUT_CS_ACTIVE);
    return queue;
+#endif /* !_WIN32 */
 
 fail: {
    int error = errno ? errno : EIO;
@@ -1231,6 +1267,7 @@ diag_publish(const struct kbase_csf_queue *queue, const char *path, int ret,
    errno = saved_errno;
 }
 
+#ifndef _WIN32
 static void
 diag_wait(struct kbase_csf_queue *const *queues,
           const uint64_t *targets, const uint64_t *last_seqno,
@@ -1273,7 +1310,9 @@ diag_wait(struct kbase_csf_queue *const *queues,
    }
    errno = saved_errno;
 }
+#endif
 
+#ifndef _WIN32
 static void
 diag_ring_alloc(const struct kbase_csf_queue *q)
 {
@@ -1291,6 +1330,7 @@ diag_ring_alloc(const struct kbase_csf_queue *q)
            q->ring_map, monotonic_ns());
    errno = saved_errno;
 }
+#endif
 
 static void
 diag_ring_pub(struct kbase_csf_queue *q, int flush_ret, const char *path)
@@ -1647,7 +1687,7 @@ publish_locked(struct kbase_csf_context *ctx,
       struct kbase_ioctl_cs_queue_kick kick = {
          .buffer_gpu_addr = q->ring_va,
       };
-      if (ioctl(ctx->dev->fd, KBASE_IOCTL_CS_QUEUE_KICK, &kick)) {
+      if (csf_ioctl(ctx, KBASE_IOCTL_CS_QUEUE_KICK, &kick)) {
          int error = errno;
          ctx_mark_lost(ctx);
          errno = error;
@@ -1825,12 +1865,17 @@ rollback: {
 static uint64_t
 monotonic_ns(void)
 {
+#ifdef _WIN32
+   return (uint64_t)os_time_get_nano();
+#else
    struct timespec ts;
    if (clock_gettime(CLOCK_MONOTONIC, &ts))
       return 0;
    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+#endif
 }
 
+#ifndef _WIN32
 static int
 check_notifications(struct kbase_csf_context *ctx)
 {
@@ -1876,6 +1921,7 @@ check_notifications(struct kbase_csf_context *ctx)
       return -1;
    }
 }
+#endif /* !_WIN32 */
 
 static int
 check_wait_targets(struct kbase_csf_queue *const *queues, uint32_t count,
@@ -1994,6 +2040,10 @@ kbase_csf_wait(struct kbase_csf_queue *const *queues, uint32_t count,
    }
 #endif
 
+#ifdef _WIN32
+   errno = ENOSYS;
+   return -1;
+#else
    const bool diag = csf_diag();
    uint64_t last_seen[CSF_MAX_PUBLISH] = {0};
    uint64_t first_done_ns[CSF_MAX_PUBLISH] = {0};
@@ -2071,10 +2121,10 @@ kbase_csf_wait(struct kbase_csf_queue *const *queues, uint32_t count,
              * loop so spinning never calls vDSO __kernel_clock_gettime(). */
             uint64_t rem_ns = budget_ns - cur_ns;
             uint64_t frq = kbase_arch_cntfrq();
-            uint64_t spin_ticks = ((__uint128_t)rem_ns * frq) / 1000000000ull;
+            uint64_t spin_ticks = csf_fast_ticks_from_ns(rem_ns);
             uint64_t wfe_min_ticks = (100ull * frq) / 1000000ull;
             uint64_t cur_ticks = kbase_arch_cntvct();
-            uint64_t deadline_ticks = cur_ticks + (spin_ticks ? spin_ticks : 1ull);
+            uint64_t deadline_ticks = cur_ticks + spin_ticks;
             uint32_t spin_iter = 0;
 
             while (cur_ticks < deadline_ticks) {
@@ -2296,6 +2346,7 @@ kbase_csf_wait(struct kbase_csf_queue *const *queues, uint32_t count,
    WAIT_RETURN(check_wait_targets(queues, count, targets, last_seen,
                                   diag ? first_done_ns : NULL));
 #undef WAIT_RETURN
+#endif /* !_WIN32 */
 }
 
 /* KCPU command queue.

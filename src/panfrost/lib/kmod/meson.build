@@ -8,11 +8,13 @@ libpankmod_lib_code = [
   'pan_kmod.c',
 ]
 
-if panfrost_kmds.contains('panfrost') or with_panfrost_vdrm or with_gallium_panfrost
-  libpankmod_lib_code += 'panfrost_kmod.c'
-endif
-if panfrost_kmds.contains('panthor') or with_gallium_panfrost or with_panfrost_vk
-  libpankmod_lib_code += 'panthor_kmod.c'
+if host_machine.system() != 'windows'
+  if panfrost_kmds.contains('panfrost') or with_panfrost_vdrm or with_gallium_panfrost
+    libpankmod_lib_code += 'panfrost_kmod.c'
+  endif
+  if panfrost_kmds.contains('panthor') or with_gallium_panfrost or with_panfrost_vk
+    libpankmod_lib_code += 'panthor_kmod.c'
+  endif
 endif
 if panfrost_kmds.contains('kbase')
   libpankmod_lib_code += ['kbase_kmod.c', 'kbase_sync.c', 'kbase_csf.c']
@@ -38,20 +40,25 @@ endif
 
 libpankmod_lib_files = files(libpankmod_lib_code)
 
+libpankmod_os_deps = []
+if host_machine.system() == 'windows'
+  libpankmod_os_deps += cc.find_library('gdi32')
+endif
+
 libpankmod_lib = static_library(
   'pankmod_lib',
   [libpankmod_lib_files],
   include_directories : [inc_include, inc_src, inc_panfrost, libpankmod_lib_inc],
   c_args : libpankmod_lib_args,
   gnu_symbol_visibility : 'hidden',
-  dependencies: [dep_libdrm, idep_mesautil, idep_pan_packers, libpanfrost_model_dep],
+  dependencies: [dep_libdrm, idep_mesautil, idep_pan_packers, libpanfrost_model_dep, libpankmod_os_deps],
   build_by_default : false,
   link_with: libpankmod_lib_link_with
 )
 
 libpankmod_dep = declare_dependency(
   include_directories: [inc_include, libpankmod_lib_inc],
-  dependencies: [dep_libdrm],
+  dependencies: [dep_libdrm, libpankmod_os_deps],
 )
 
 if with_tests and panfrost_kmds.contains('kbase') and host_machine.system() == 'linux'

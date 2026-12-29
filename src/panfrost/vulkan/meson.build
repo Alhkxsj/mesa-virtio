@@ -253,9 +253,15 @@ if with_platform_android
   libpanvk_files += files('panvk_android.c')
 endif
 
+if host_machine.system() == 'windows'
+  panvk_deps += cc.find_library('gdi32')
+endif
+
 libvulkan_panfrost = shared_library(
   'vulkan_panfrost',
   [libpanvk_files, panvk_entrypoints, panvk_tracepoints, panvk_drirc],
+  vs_module_defs : vulkan_api_def,
+  name_prefix : host_machine.system() == 'windows' ? '' : [],
   include_directories : [
     inc_include,
     inc_src,
@@ -285,7 +291,7 @@ libvulkan_panfrost = shared_library(
     idep_mesautil,
   ],
   c_args : [no_override_init_args, panvk_flags, soong_compat_c_args],
-  link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections, ld_args_build_id],
+  link_args : host_machine.system() == 'windows' ? [] : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections, ld_args_build_id],
   link_depends: vulkan_icd_link_depends,
   gnu_symbol_visibility : 'hidden',
   install : true,
@@ -316,18 +322,32 @@ endif
 
 icd_file_name = libname_prefix + 'vulkan_panfrost.' + libname_suffix
 
+panfrost_icd_command = [
+  prog_python, '@INPUT0@',
+  '--api-version', '1.4', '--xml', '@INPUT1@',
+  '--sizeof-pointer', sizeof_pointer,
+  '--icd-lib-path', vulkan_icd_lib_path,
+  '--icd-filename', icd_file_name,
+  '--out', '@OUTPUT@',
+]
+panfrost_dev_icd_command = [
+  prog_python, '@INPUT0@',
+  '--api-version', '1.4', '--xml', '@INPUT1@',
+  '--sizeof-pointer', sizeof_pointer,
+  '--icd-lib-path', meson.current_build_dir(),
+  '--icd-filename', icd_file_name,
+  '--out', '@OUTPUT@',
+]
+if with_platform_windows
+  panfrost_icd_command += '--use-backslash'
+  panfrost_dev_icd_command += '--use-backslash'
+endif
+
 panfrost_icd = custom_target(
   'panfrost_icd',
   input : [vk_icd_gen, vk_api_xml],
   output : 'panfrost_icd.' + vulkan_manifest_suffix,
-  command : [
-    prog_python, '@INPUT0@',
-    '--api-version', '1.4', '--xml', '@INPUT1@',
-    '--sizeof-pointer', sizeof_pointer,
-    '--icd-lib-path', vulkan_icd_lib_path,
-    '--icd-filename', icd_file_name,
-    '--out', '@OUTPUT@',
-  ],
+  command : panfrost_icd_command,
   build_by_default : true,
   install_dir : with_vulkan_icd_dir,
   install_tag : 'runtime',
@@ -339,14 +359,7 @@ _dev_icd = custom_target(
   'panfrost_devenv_icd',
   input : [vk_icd_gen, vk_api_xml],
   output : _dev_icdname,
-  command : [
-    prog_python, '@INPUT0@',
-    '--api-version', '1.4', '--xml', '@INPUT1@',
-    '--sizeof-pointer', sizeof_pointer,
-    '--icd-lib-path', meson.current_build_dir(),
-    '--icd-filename', icd_file_name,
-    '--out', '@OUTPUT@',
-  ],
+  command : panfrost_dev_icd_command,
   build_by_default : true,
 )
 

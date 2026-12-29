@@ -9,7 +9,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+#ifndef _WIN32
 #include <sys/sysmacros.h>
+#endif
 
 #include "git_sha1.h"
 
@@ -1584,6 +1586,7 @@ panvk_per_arch(get_physical_device_properties)(
    snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
             "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
 
+#ifndef _WIN32
    /* VK_EXT_physical_device_drm */
    if (device->drm.primary_rdev) {
       properties->drmHasPrimary = true;
@@ -1595,6 +1598,7 @@ panvk_per_arch(get_physical_device_properties)(
       properties->drmRenderMajor = major(device->drm.render_rdev);
       properties->drmRenderMinor = minor(device->drm.render_rdev);
    }
+#endif
 
    /* VK_EXT_shader_module_identifier */
    STATIC_ASSERT(sizeof(vk_shaderModuleIdentifierAlgorithmUUID) ==

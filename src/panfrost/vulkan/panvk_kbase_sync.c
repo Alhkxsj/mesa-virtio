@@ -15,10 +15,12 @@
 
 #include <errno.h>
 #include <limits.h>
+#ifndef _WIN32
 #include <poll.h>
+#include <unistd.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "util/cnd_monotonic.h"
 #include "util/os_file.h"
@@ -560,6 +562,7 @@ kbase_sync_wait_many(struct vk_device *device, uint32_t count,
    }
 }
 
+#ifndef _WIN32
 struct kbase_sync_file_waiter {
    int fd;
 };
@@ -718,6 +721,7 @@ kbase_sync_export_sync_file(struct vk_device *device, struct vk_sync *sync,
    *sync_file = fd;
    return VK_SUCCESS;
 }
+#endif /* !_WIN32 */
 
 const struct vk_sync_type panvk_kbase_sync_type = {
    .size = sizeof(struct panvk_kbase_sync),
@@ -732,6 +736,8 @@ const struct vk_sync_type panvk_kbase_sync_type = {
    .move = kbase_sync_move,
    .wait = kbase_sync_wait,
    .wait_many = kbase_sync_wait_many,
+#ifndef _WIN32
    .import_sync_file = kbase_sync_import_sync_file,
    .export_sync_file = kbase_sync_export_sync_file,
+#endif
 };

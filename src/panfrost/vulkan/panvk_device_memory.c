@@ -223,7 +223,11 @@ panvk_AllocateMemory(VkDevice _device,
        *
        * If the import fails, we leave the file descriptor open.
        */
+#ifndef _WIN32
       close(fd_info->fd);
+#else
+      _close(fd_info->fd);
+#endif
    }
 
    if (device->debug.decode_ctx) {
@@ -403,12 +407,17 @@ panvk_UnmapMemory2KHR(VkDevice _device,
    VK_FROM_HANDLE(panvk_device_memory, mem, pMemoryUnmapInfo->memory);
 
    if (pMemoryUnmapInfo->flags & VK_MEMORY_UNMAP_RESERVE_BIT_EXT) {
+#ifdef _WIN32
+      return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
+                          "VK_MEMORY_UNMAP_RESERVE_BIT_EXT unsupported on Win32.");
+#else
       void *reserved =
          os_mmap(mem->addr.host, pan_kmod_bo_size(mem->bo), PROT_NONE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
       if (reserved == MAP_FAILED)
          return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
                              "Failed to reserve VA on unmap.");
+#endif
    } else {
       ASSERTED int ret = pan_kmod_bo_munmap(mem->bo, mem->addr.host,
                                              pan_kmod_bo_size(mem->bo));

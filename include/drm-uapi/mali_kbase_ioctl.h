@@ -22,8 +22,12 @@
 
 #pragma once
 
+#ifndef _WIN32
 #include <linux/ioctl.h>
 #include <linux/types.h>
+#else
+#include "drm-uapi/drm.h"
+#endif
 
 #define KBASE_IOCTL_TYPE 0x80
 

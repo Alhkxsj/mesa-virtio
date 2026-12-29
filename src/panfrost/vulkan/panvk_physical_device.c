@@ -11,7 +11,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+#ifndef _WIN32
 #include <sys/stat.h>
+#endif
 
 #include "util/disk_cache.h"
 #include "util/os_misc.h"
@@ -45,7 +47,9 @@
 #if defined(HAVE_PAN_KMOD_KBASE)
 #include "kmod/kbase_kmod.h"
 #include "panvk_kbase_device.h"
+#ifndef _WIN32
 #include "panvk_kbase_dvfs.h"
+#endif
 #include "panvk_kbase_timeline.h"
 #endif
 
@@ -87,6 +91,10 @@ static VkResult
 create_kmod_dev(struct panvk_physical_device *device,
                 const struct panvk_instance *instance, drmDevicePtr drm_device)
 {
+#ifdef _WIN32
+   (void)device; (void)instance; (void)drm_device;
+   return VK_ERROR_INCOMPATIBLE_DRIVER;
+#else
    const char *path = drm_device->nodes[DRM_NODE_RENDER];
    int fd = open(path, O_RDWR | O_CLOEXEC);
    if (fd < 0) {
@@ -129,6 +137,7 @@ create_kmod_dev(struct panvk_physical_device *device,
       mesa_logi("Found compatible device '%s'.", path);
 
    return VK_SUCCESS;
+#endif
 }
 
 static VkResult
@@ -136,6 +145,10 @@ get_drm_device_ids(struct panvk_physical_device *device,
                    const struct panvk_instance *instance,
                    drmDevicePtr drm_device)
 {
+#ifdef _WIN32
+   (void)device; (void)instance; (void)drm_device;
+   return VK_SUCCESS;
+#else
    struct stat st;
 
    if (stat(drm_device->nodes[DRM_NODE_RENDER], &st)) {
@@ -155,6 +168,7 @@ get_drm_device_ids(struct panvk_physical_device *device,
    }
 
    return VK_SUCCESS;
+#endif
 }
 
 static void
@@ -387,6 +401,9 @@ get_device_sync_types(struct panvk_physical_device *device,
       return VK_SUCCESS;
    }
 #endif
+#ifdef _WIN32
+   return panvk_error(instance, VK_ERROR_INITIALIZATION_FAILED);
+#else
    const unsigned arch = pan_arch(device->kmod.dev->props.gpu_id);
    uint32_t sync_type_count = 0;
 
@@ -418,6 +435,7 @@ get_device_sync_types(struct panvk_physical_device *device,
    device->sync_types[sync_type_count] = NULL;
 
    return VK_SUCCESS;
+#endif
 }
 
 float
@@ -438,7 +456,7 @@ panvk_physical_device_finish(struct panvk_physical_device *device)
 
    free_disk_cache(device);
 
-#ifdef HAVE_PAN_KMOD_KBASE
+#if defined(HAVE_PAN_KMOD_KBASE) && !defined(_WIN32)
    if (device->kbase_dvfs) {
       panvk_kbase_dvfs_destroy(device->kbase_dvfs);
       device->kbase_dvfs = NULL;
@@ -588,7 +606,7 @@ fail:
    if (device->vk.instance)
       vk_physical_device_finish(&device->vk);
 
-#ifdef HAVE_PAN_KMOD_KBASE
+#if defined(HAVE_PAN_KMOD_KBASE) && !defined(_WIN32)
    if (device->kbase_dvfs) {
       panvk_kbase_dvfs_destroy(device->kbase_dvfs);
       device->kbase_dvfs = NULL;
@@ -623,8 +641,11 @@ panvk_physical_device_init_kbase(struct panvk_physical_device *device,
                                              &device->kmod.dev);
    if (result != VK_SUCCESS)
       return result;
-   device->kbase_dvfs = panvk_kbase_dvfs_create(
-      path, pan_prod_id(device->kmod.dev->props.gpu_id));
+#if defined(HAVE_PAN_KMOD_KBASE) && !defined(_WIN32)
+   if (!kbase_kmod_dev_virtio(device->kmod.dev))
+      device->kbase_dvfs = panvk_kbase_dvfs_create(
+         path, pan_prod_id(device->kmod.dev->props.gpu_id));
+#endif
    struct pan_kmod_dev *kdev = device->kmod.dev;
    kdev->props.allowed_group_priorities_mask =
       PAN_KMOD_GROUP_ALLOW_PRIORITY_LOW |

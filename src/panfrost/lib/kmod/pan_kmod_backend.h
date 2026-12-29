@@ -74,6 +74,7 @@ pan_kmod_vdrm_virtio_gpu_connect(int fd, uint32_t context_type)
 }
 #endif /* HAVE_PANFROST_VDRM */
 
+#ifndef _WIN32
 static inline bool
 pan_kmod_drm_drv_match(int fd, char *drv_name, struct pan_kmod_driver *drv_info)
 {
@@ -96,6 +97,7 @@ pan_kmod_drm_drv_match(int fd, char *drv_name, struct pan_kmod_driver *drv_info)
    drmFreeVersion(version);
    return ret;
 }
+#endif
 
 static inline int
 pan_kmod_dev_init(struct pan_kmod_dev *dev, int fd, uint32_t flags,
@@ -125,8 +127,10 @@ pan_kmod_dev_init(struct pan_kmod_dev *dev, int fd, uint32_t flags,
 static inline void
 pan_kmod_dev_cleanup(struct pan_kmod_dev *dev)
 {
+#ifndef _WIN32
    if (dev->flags & PAN_KMOD_DEV_FLAG_OWNS_FD)
       close(dev->fd);
+#endif
 
    util_dynarray_fini(&dev->pending_bo_syncs.array);
    util_sparse_array_finish(&dev->handle_to_bo.array);

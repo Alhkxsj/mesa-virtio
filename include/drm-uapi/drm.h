@@ -47,6 +47,15 @@ typedef unsigned int drm_handle_t;
 #include <sys/types.h>
 #if defined(__GNU__)
 #include <sys/ioctl.h>
+#elif defined(_WIN32)
+#ifndef _IOC
+#define _IOC(dir, type, nr, size) \
+	(((dir) << 30) | ((type) << 8) | (nr) | ((size) << 16))
+#define _IO(type, nr)        _IOC(0, (type), (nr), 0)
+#define _IOR(type, nr, size) _IOC(2, (type), (nr), sizeof(size))
+#define _IOW(type, nr, size) _IOC(1, (type), (nr), sizeof(size))
+#define _IOWR(type, nr, size) _IOC(3, (type), (nr), sizeof(size))
+#endif
 #else
 #include <sys/ioccom.h>
 #endif

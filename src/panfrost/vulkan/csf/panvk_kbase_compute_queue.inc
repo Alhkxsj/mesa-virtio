@@ -5,7 +5,9 @@
 
 #if defined(HAVE_PAN_KMOD_KBASE)
 
+#ifndef _WIN32
 #include <poll.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -503,6 +505,7 @@ kbase_compute_execute(struct panvk_gpu_queue *queue,
       return vk_queue_set_lost(&queue->vk, "kbase completion failed");
    }
 
+#ifndef _WIN32
    if (kcpu_probe) {
       struct pollfd pfd = {.fd = kcpu_probe_fd, .events = POLLIN};
       int ready = poll(&pfd, 1, 2000);
@@ -513,6 +516,7 @@ kbase_compute_execute(struct panvk_gpu_queue *queue,
       kcpu_probe_fd = -1;
       kbase_csf_kcpu_destroy(kcpu_probe);
    }
+#endif
 
    /* Probe readback: with PANVK_DEBUG=alias_writeback the compute stream also
     * wrote a known value into the second alias entry.  The alias repeats one

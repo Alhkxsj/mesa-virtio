@@ -14,7 +14,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <genxml/gen_macros.h>
+#ifndef _WIN32
 #include <sys/mman.h>
+#endif
 
 #include "util/set.h"
 #include "pan_format.h"

@@ -20,7 +20,9 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <string.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 static bool
 kbase_experiment(const char *name)
@@ -114,6 +116,11 @@ kbase_env_flag(const char *name)
 enum panvk_kbase_wsi_mode
 panvk_kbase_wsi_mode(void)
 {
+#ifdef _WIN32
+   /* Phase 2: headless/compute/offscreen on Windows ARM64.
+    * Phase 3 enables native Win32 zero-copy WSI swapchain. */
+   return PANVK_KBASE_WSI_DISABLED;
+#endif
    /* Native dma-heap WSI is the default so physical-device WSI entry points
     * always stay in lock-step with the VK_KHR_surface extensions advertised at
     * instance level.  PANVK_KBASE_WSI_NATIVE=1 takes precedence over
@@ -128,6 +135,7 @@ panvk_kbase_wsi_mode(void)
    return PANVK_KBASE_WSI_NATIVE;
 }
 
+#ifndef _WIN32
 static bool
 valid_device_path(const char *path)
 {
@@ -143,18 +151,29 @@ valid_device_path(const char *path)
          return false;
    return true;
 }
+#endif
 
 enum panvk_kbase_selection
 panvk_kbase_select_device(const char *path, const char *restriction,
                           char selected[PANVK_KBASE_PATH_SIZE])
 {
    selected[0] = '\0';
+#ifdef _WIN32
+   (void)restriction;
+   const char *name = (path && *path) ? path : "wddm-virtio-kbase";
+   size_t len = strlen(name);
+   if (len >= PANVK_KBASE_PATH_SIZE)
+      return PANVK_KBASE_SELECTION_INVALID;
+   memcpy(selected, name, len + 1);
+   return PANVK_KBASE_SELECTION_EXPLICIT;
+#else
    if (!path)
       return PANVK_KBASE_SELECTION_DEFAULT;
    if (!restriction || strcmp(restriction, "kbase") || !valid_device_path(path))
       return PANVK_KBASE_SELECTION_INVALID;
    memcpy(selected, path, strlen(path) + 1);
    return PANVK_KBASE_SELECTION_EXPLICIT;
+#endif
 }
 
 VkResult
@@ -162,6 +181,18 @@ panvk_kbase_open_device(const char *path, const struct pan_kmod_allocator *alloc
                         struct pan_kmod_dev **out)
 {
    *out = NULL;
+#ifdef _WIN32
+   struct pan_kmod_dev *dev = kbase_kmod_ops.dev_create(-1, 0, allocator);
+   if (!dev) {
+      int error = errno;
+      if (error != -ENOMEM)
+         mesa_logw("panvk/kbase: win32 virtio-kbase connect(%s) failed: %s",
+                   path ? path : "wddm-virtio-kbase",
+                   strerror(error > 0 ? error : -error));
+      errno = error;
+      return panvk_catch_indirect_alloc_failure(VK_ERROR_INCOMPATIBLE_DRIVER);
+   }
+#else
    if (!path || !valid_device_path(path)) {
       mesa_logw("panvk/kbase: invalid device path '%s'", path ? path : "(null)");
       return VK_ERROR_INCOMPATIBLE_DRIVER;
@@ -182,6 +213,7 @@ panvk_kbase_open_device(const char *path, const struct pan_kmod_allocator *alloc
       errno = error;
       return panvk_catch_indirect_alloc_failure(VK_ERROR_INCOMPATIBLE_DRIVER);
    }
+#endif
    if (!kbase_kmod_supports_panvk(dev)) {
       mesa_logw("panvk/kbase: rejecting %s (uapi=%u.%u gpu_id=%#" PRIx64
                 " variant=%#x cores=%u shader_present=%#" PRIx64
@@ -237,9 +269,11 @@ panvk_kbase_physical_device_capabilities(struct vk_device_extension_table *exten
    if (extensions) {
       *extensions = (struct vk_device_extension_table){0};
       extensions->KHR_external_memory = true;
+#ifndef _WIN32
       extensions->KHR_external_memory_fd = true;
       extensions->EXT_external_memory_dma_buf = true;
       extensions->EXT_image_drm_format_modifier = api12;
+#endif
       if (wsi_enabled) {
          extensions->KHR_swapchain = true;
          extensions->KHR_swapchain_mutable_format = api13;

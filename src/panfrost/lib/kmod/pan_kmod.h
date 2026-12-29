@@ -21,8 +21,39 @@
 
 #include <fcntl.h>
 #include <inttypes.h>
+#ifndef _WIN32
 #include <unistd.h>
 #include <xf86drm.h>
+#else
+#include <errno.h>
+#include <io.h>
+struct _drmDevice;
+typedef struct _drmDevice *drmDevicePtr;
+#ifndef PROT_NONE
+#define PROT_NONE  0x0
+#define PROT_READ  0x1
+#define PROT_WRITE 0x2
+#endif
+#ifndef MAP_SHARED
+#define MAP_SHARED 0x01
+#define MAP_FIXED  0x10
+#define MAP_FAILED ((void *)-1)
+#endif
+static inline void *
+os_mmap(void *addr, size_t length, int prot, int flags, int fd, int64_t offset)
+{
+   (void)addr; (void)length; (void)prot; (void)flags; (void)fd; (void)offset;
+   errno = ENOSYS;
+   return MAP_FAILED;
+}
+static inline int
+os_munmap(void *addr, size_t length)
+{
+   (void)addr; (void)length;
+   errno = ENOSYS;
+   return -1;
+}
+#endif
 
 #include "drm-uapi/drm.h"
 
@@ -31,7 +62,9 @@
 #include "util/log.h"
 #include "util/macros.h"
 #include "util/os_file.h"
+#ifndef _WIN32
 #include "util/os_mman.h"
+#endif
 #include "util/ralloc.h"
 #include "util/simple_mtx.h"
 #include "util/sparse_array.h"
@@ -625,11 +658,16 @@ struct pan_kmod_dev {
    void *user_priv;
 };
 
+#ifndef _WIN32
 #define pan_kmod_ioctl(fd, op, arg)                                          \
    ({                                                                        \
       PAN_TRACE_SCOPE(PAN_TRACE_LIB_KMOD, "pan_kmod_ioctl op=" #op);         \
       drmIoctl(fd, op, arg);                                                 \
    })
+#else
+#define pan_kmod_ioctl(fd, op, arg)                                          \
+   ((void)(fd), (void)(op), (void)(arg), errno = ENOSYS, -1)
+#endif
 
 struct pan_kmod_dev *
 pan_kmod_dev_create(int fd, uint32_t flags,

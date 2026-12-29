@@ -6,12 +6,20 @@ on:
     paths-ignore:
       - "**.md"
   workflow_dispatch:
+    inputs:
+      precomp_run_id:
+        description: "Reuse panfrost-libpan-precomp artifact from an existing run ID (skips guest-mesa)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   guest-mesa:
+    if: ${{ inputs.precomp_run_id == '' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -48,6 +56,22 @@ jobs:
             -o "$RUNNER_TEMP/kbase_os_linux.o"
       - name: Build & package multi-distro Guest Additions
         run: bash ./build-guest.sh --all --out "$GITHUB_WORKSPACE/dist"
+      - name: Stage precompiled Panfrost libpan sources for Windows ARM64 cross-build
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/libpan-precomp"
+          cp -a build-guest/panvk/src/panfrost/libpan/libpan_v*.spv \
+                build-guest/panvk/src/panfrost/libpan/libpan_v*.cpp \
+                build-guest/panvk/src/panfrost/libpan/libpan_v*.h \
+                build-guest/panvk/src/panfrost/libpan/libpan_shaders_v*.c \
+                build-guest/panvk/src/panfrost/libpan/libpan_shaders_v*.h \
+                "$GITHUB_WORKSPACE/libpan-precomp/"
+          ls -lh "$GITHUB_WORKSPACE/libpan-precomp/"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: panfrost-libpan-precomp
+          path: libpan-precomp/*
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v7
         with:
           name: virtio-kbase-guest-drivers
@@ -78,3 +102,55 @@ jobs:
           cl /nologo /std:c11 /W3 /WX /O2 /MD /c /D_ARM64_ /DARM64 /D_WIN64 /D_WIN32_WINNT=0x0A00 /DHAVE_STRUCT_TIMESPEC /Iinclude /Isrc /Isrc/c11/impl /Isrc/panfrost/lib/kmod/virtio /Isrc/panfrost/lib/kmod/virtio/os "/Fo$outDir\" src/panfrost/lib/kmod/virtio/os/kbase_os_win32.c src/panfrost/lib/kmod/virtio/kbase_virtio_win32.c src/c11/impl/threads_win32.c
           lib /nologo "/OUT:$outDir\kbase_virtio_win32.lib" "$outDir\kbase_os_win32.obj" "$outDir\kbase_virtio_win32.obj" "$outDir\threads_win32.obj"
           Get-ChildItem $outDir
+
+  win-arm64-panvk:
+    needs: [guest-mesa]
+    if: ${{ always() && (needs.guest-mesa.result == 'success' || (needs.guest-mesa.result == 'skipped' && inputs.precomp_run_id != '')) }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.precomp_run_id == '' }}
+        with:
+          name: panfrost-libpan-precomp
+          path: precomp
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.precomp_run_id != '' }}
+        with:
+          name: panfrost-libpan-precomp
+          path: precomp
+          run-id: ${{ inputs.precomp_run_id }}
+          github-token: ${{ github.token }}
+      - name: Install Python build tools and glslangValidator
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --upgrade pip
+          python -m pip install "meson>=1.5,<2" ninja mako pyyaml packaging
+          $glslangDir = Join-Path $env:RUNNER_TEMP "glslang"
+          $glslangZip = Join-Path $env:RUNNER_TEMP "glslang.zip"
+          Invoke-WebRequest -Uri "https://github.com/KhronosGroup/glslang/releases/download/main-tot/glslang-main-windows-x86_64-release.zip" -OutFile $glslangZip
+          Expand-Archive -Path $glslangZip -DestinationPath $glslangDir -Force
+          $exe = Get-ChildItem -Path $glslangDir -Recurse -Filter "glslangValidator.exe" | Select-Object -First 1
+          if (-not $exe) {
+            $glslangExe = Get-ChildItem -Path $glslangDir -Recurse -Filter "glslang.exe" | Select-Object -First 1
+            if (-not $glslangExe) { throw "glslang.exe / glslangValidator.exe not found in archive" }
+            Copy-Item $glslangExe.FullName (Join-Path $glslangExe.DirectoryName "glslangValidator.exe")
+            $exe = Get-Item (Join-Path $glslangExe.DirectoryName "glslangValidator.exe")
+          }
+          $binDir = $exe.DirectoryName
+          "$binDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & $exe.FullName --version
+      - name: Build Windows ARM64 vulkan_panfrost.dll
+        shell: pwsh
+        run: .\build-win-arm64.ps1 -PrecompDir .\precomp -OutDir .\dist-win-arm64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: virtio-kbase-win-arm64-panvk
+          path: dist-win-arm64/*
+          if-no-files-found: error
+          retention-days: 14

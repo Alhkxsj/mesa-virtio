@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+#ifndef _WIN32
 #include <poll.h>
+#endif
 
 #include "drm-uapi/panthor_drm.h"
 

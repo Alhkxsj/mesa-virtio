@@ -13,7 +13,9 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 #include "panvk_wsi.h"
 #include "panvk_instance.h"
@@ -23,7 +25,7 @@
 #include "vk_util.h"
 #include "wsi_common.h"
 
-#ifdef HAVE_PAN_KMOD_KBASE
+#if defined(HAVE_PAN_KMOD_KBASE) && !defined(_WIN32)
 #include "panvk_device.h"
 #include "panvk_entrypoints.h"
 #include "panvk_kbase_dvfs.h"
@@ -32,9 +34,14 @@
 #include "kmod/kbase_kmod.h"
 #include "util/simple_mtx.h"
 #include "vk_queue.h"
+#elif defined(HAVE_PAN_KMOD_KBASE)
+#include "panvk_device.h"
+#include "panvk_entrypoints.h"
+#include "kmod/kbase_kmod.h"
+#include "vk_queue.h"
 #endif
 
-#ifdef HAVE_PAN_KMOD_KBASE
+#if defined(HAVE_PAN_KMOD_KBASE) && !defined(_WIN32)
 struct panvk_kbase_sync_file_device {
    struct vk_device *device;
    struct util_sync_provider *provider;
@@ -259,6 +266,11 @@ panvk_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
 static bool
 panvk_can_present_on_device(VkPhysicalDevice pdevice, int fd)
 {
+#ifdef _WIN32
+   (void)pdevice;
+   (void)fd;
+   return false;
+#else
    VK_FROM_HANDLE(panvk_physical_device, phys_dev, pdevice);
    drmDevicePtr device;
    if (drmGetDevice2(fd, 0, &device) != 0)
@@ -277,6 +289,7 @@ panvk_can_present_on_device(VkPhysicalDevice pdevice, int fd)
    drmFreeDevice(&device);
 
    return match;
+#endif
 }
 
 VkResult
@@ -392,8 +405,10 @@ panvk_QueuePresentKHR(VkQueue _queue, const VkPresentInfoKHR *pPresentInfo)
    struct panvk_physical_device *phys_dev =
       to_panvk_physical_device(dev->vk.physical);
 
+#if defined(HAVE_PAN_KMOD_KBASE) && !defined(_WIN32)
    if (phys_dev->kbase_dvfs)
       panvk_kbase_dvfs_notify_present(phys_dev->kbase_dvfs);
+#endif
 
    return wsi_common_queue_present(&phys_dev->wsi_device, queue, pPresentInfo);
 }

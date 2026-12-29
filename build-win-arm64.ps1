@@ -1,0 +1,182 @@
+# SPDX-License-Identifier: MIT
+# One-click Windows ARM64 PanVK (vulkan_panfrost.dll) build script over WDDM 2.2 virtio-kbase.
+# Uses Visual Studio 2022/2025 WinSDK 10.0.26100.0 + clang-cl (--target=arm64-pc-windows-msvc) + lld-link.
+#
+# Usage:
+#   .\build-win-arm64.ps1 -PrecompDir .\panfrost-libpan-precomp -OutDir .\dist-win-arm64
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$PrecompDir,
+    [string]$BuildDir = "",
+    [string]$OutDir = "",
+    [switch]$Clean
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $BuildDir) { $BuildDir = Join-Path $ScriptDir "build-win-arm64" }
+if (-not $OutDir)   { $OutDir   = Join-Path $ScriptDir "dist-win-arm64" }
+$PrecompAbs = (Resolve-Path $PrecompDir).Path
+
+if ($Clean -and (Test-Path $BuildDir)) {
+    Remove-Item -Recurse -Force $BuildDir
+}
+New-Item -ItemType Directory -Force -Path $BuildDir, $OutDir | Out-Null
+
+# Locate Visual Studio ARM64 tools + WinSDK 10.0.26100.0
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+if (-not $vs) { throw "Visual Studio ARM64 C++ tools missing" }
+
+Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=arm64 -host_arch=x64 -winsdk=10.0.26100.0'
+
+# Ensure LLVM clang-cl / lld-link / llvm-lib are discoverable
+$llvmCandidates = @(
+    "$vs\VC\Tools\Llvm\x64\bin",
+    "$vs\VC\Tools\Llvm\bin",
+    "C:\Program Files\LLVM\bin"
+)
+foreach ($cand in $llvmCandidates) {
+    if (Test-Path (Join-Path $cand "clang-cl.exe")) {
+        $env:PATH = "$cand;$env:PATH"
+        break
+    }
+}
+$clangCl = (Get-Command clang-cl.exe -ErrorAction Stop).Source
+$lldLink = (Get-Command lld-link.exe -ErrorAction Stop).Source
+$llvmLib = (Get-Command llvm-lib.exe -ErrorAction SilentlyContinue)
+$arExe = if ($llvmLib) { $llvmLib.Source } else { (Get-Command lib.exe -ErrorAction Stop).Source }
+Write-Host "Using clang-cl: $clangCl"
+Write-Host "Using lld-link: $lldLink"
+Write-Host "Using archiver: $arExe"
+
+# Create precompiled libpan tool shims (serves architecture-independent C/C++/SPV from Pass 1)
+$shimDir = Join-Path $BuildDir "precomp-shims"
+New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
+$shimPy = Join-Path $shimDir "precomp_shim.py"
+@'
+import os, shutil, sys
+
+precomp_dir = os.environ["PANFROST_PRECOMP_DIR"]
+tool = sys.argv[1]
+args = sys.argv[2:]
+
+def copy_out(dst):
+    base = os.path.basename(dst)
+    src = os.path.join(precomp_dir, base)
+    if not os.path.isfile(src):
+        sys.stderr.write(f"precomp_shim({tool}): missing {src}\n")
+        sys.exit(2)
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    shutil.copyfile(src, dst)
+
+if tool == "mesa_clc":
+    out_file = None
+    dep_file = None
+    i = 0
+    while i < len(args):
+        if args[i] == "-o" and i + 1 < len(args):
+            out_file = args[i + 1]; i += 2
+        elif args[i] == "--depfile" and i + 1 < len(args):
+            dep_file = args[i + 1]; i += 2
+        else:
+            i += 1
+    if not out_file:
+        sys.stderr.write("precomp_shim(mesa_clc): missing -o\n")
+        sys.exit(2)
+    copy_out(out_file)
+    if dep_file:
+        os.makedirs(os.path.dirname(os.path.abspath(dep_file)), exist_ok=True)
+        with open(dep_file, "w", encoding="utf-8") as f:
+            f.write(f"{out_file}:\n")
+elif tool == "vtn_bindgen2":
+    # args: <input.spv> <out.cpp> <out.h>
+    for dst in args[1:]:
+        copy_out(dst)
+elif tool == "panfrost_compile":
+    # args: libpan_shaders <ver> <input.spv> <out.h> <out.c>
+    for dst in args[3:]:
+        copy_out(dst)
+else:
+    sys.stderr.write(f"precomp_shim: unknown tool {tool}\n")
+    sys.exit(2)
+'@ | Set-Content -Path $shimPy -Encoding UTF8
+
+$pyExe = (Get-Command python.exe -ErrorAction Stop).Source
+foreach ($t in @("mesa_clc", "vtn_bindgen2", "panfrost_compile")) {
+    "@echo off`r`n`"$pyExe`" `"$shimPy`" $t %*" | Set-Content -Path (Join-Path $shimDir "$t.cmd") -Encoding ASCII
+}
+$env:PANFROST_PRECOMP_DIR = $PrecompAbs
+$env:PATH = "$shimDir;$env:PATH"
+
+# Generate Meson cross-file for Windows ARM64 using clang-cl + lld-link
+$crossFile = Join-Path $BuildDir "win-arm64-clang-cl.ini"
+$cEsc = $clangCl.Replace('\', '/')
+$lEsc = $lldLink.Replace('\', '/')
+$aEsc = $arExe.Replace('\', '/')
+@"
+[binaries]
+c = ['$cEsc', '--target=aarch64-pc-windows-msvc']
+cpp = ['$cEsc', '--target=aarch64-pc-windows-msvc']
+ar = '$aEsc'
+c_ld = '$lEsc'
+cpp_ld = '$lEsc'
+
+[built-in options]
+c_args = ['-D_ARM64_', '-DARM64', '-D_WIN64', '-D_WIN32_WINNT=0x0A00', '-Wno-deprecated-declarations', '-Wno-macro-redefined']
+cpp_args = ['-D_ARM64_', '-DARM64', '-D_WIN64', '-D_WIN32_WINNT=0x0A00', '-Wno-deprecated-declarations', '-Wno-macro-redefined']
+c_link_args = ['/MACHINE:ARM64']
+cpp_link_args = ['/MACHINE:ARM64']
+
+[host_machine]
+system = 'windows'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+"@ | Set-Content -Path $crossFile -Encoding UTF8
+
+$mesonBuild = Join-Path $BuildDir "meson"
+if (-not (Test-Path (Join-Path $mesonBuild "build.ninja"))) {
+    meson setup $mesonBuild $ScriptDir `
+        --cross-file $crossFile `
+        --buildtype=release `
+        -Dvulkan-drivers=panfrost `
+        -Dpanfrost-kmds=kbase `
+        -Dpanfrost-virtio=true `
+        -Dgallium-drivers= `
+        -Dmesa-clc=system `
+        -Dprecomp-compiler=system `
+        -Dllvm=disabled `
+        -Dshared-glapi=disabled `
+        -Degl=disabled `
+        -Dglx=disabled `
+        -Dgbm=disabled `
+        -Dopengl=false `
+        -Dgles1=disabled `
+        -Dgles2=disabled `
+        -Dplatforms=windows `
+        -Dzstd=disabled `
+        -Dbuild-tests=false
+}
+
+ninja -C $mesonBuild `
+    src/panfrost/vulkan/vulkan_panfrost.dll `
+    src/panfrost/vulkan/panfrost_icd.aarch64.json
+
+Copy-Item -Force (Join-Path $mesonBuild "src/panfrost/vulkan/vulkan_panfrost.dll") (Join-Path $OutDir "vulkan_panfrost.dll")
+Copy-Item -Force (Join-Path $mesonBuild "src/panfrost/vulkan/panfrost_icd.aarch64.json") (Join-Path $OutDir "panfrost_icd.aarch64.json")
+
+# Verify ARM64 PE header and required Vulkan ICD exports
+$hdr = & dumpbin /nologo /headers (Join-Path $OutDir "vulkan_panfrost.dll") | Out-String
+if ($hdr -notmatch "AA64 machine \(ARM64\)") {
+    throw "vulkan_panfrost.dll is NOT ARM64!"
+}
+$exp = & dumpbin /nologo /exports (Join-Path $OutDir "vulkan_panfrost.dll") | Out-String
+if ($exp -notmatch "vk_icdGetInstanceProcAddr") {
+    throw "vulkan_panfrost.dll missing vk_icdGetInstanceProcAddr export!"
+}
+Write-Host "SUCCESS: Built verified ARM64 vulkan_panfrost.dll -> $OutDir"
+Get-ChildItem $OutDir

@@ -92,7 +92,11 @@ pan_trace_enable_categories(void)
          for (int j = 0; j < ARRAY_SIZE(categories_table); j++) {
             size_t len = &list[i] - str;
             if (categories_table[j].len == len &&
+#ifdef _WIN32
+                !_strnicmp(categories_table[j].str, str, len)) {
+#else
                 !strncasecmp(categories_table[j].str, str, len)) {
+#endif
                categories |= categories_table[j].flag;
                break;
             }

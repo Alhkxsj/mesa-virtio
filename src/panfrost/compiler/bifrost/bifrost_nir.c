@@ -1328,6 +1328,9 @@ bifrost_dump_shader(nir_shader *nir, struct util_dynarray *binary,
    _mesa_blake3_format(blake3_str, nir->info.source_blake3);
    id = &blake3_str[0];
 
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
    char path[PATH_MAX + 1] = {0};
    snprintf(path, sizeof(path), "%s/%s.%s%s.bin", dump_dir, id,
             _mesa_shader_stage_to_file_ext(nir->info.stage),

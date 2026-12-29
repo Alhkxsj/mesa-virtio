@@ -79,7 +79,8 @@ timeline_fast_ticks_from_ns(uint64_t ns)
 {
 #if defined(__aarch64__)
    uint64_t frq = kbase_arch_cntfrq();
-   uint64_t ticks = (uint64_t)(((__uint128_t)ns * frq) / 1000000000ull);
+   uint64_t ticks = (ns / 1000000000ull) * frq +
+                    ((ns % 1000000000ull) * frq) / 1000000000ull;
    return ticks ? ticks : 1ull;
 #else
    return ns;
@@ -721,10 +722,9 @@ virtio_try_spin:
 #if defined(__aarch64__)
             if (spin_start && spin_start < spin_limit) {
                uint64_t rem_ns = spin_limit - spin_start;
-               uint64_t frq = kbase_arch_cntfrq();
-               uint64_t spin_ticks = ((__uint128_t)rem_ns * frq) / 1000000000ull;
+               uint64_t spin_ticks = timeline_fast_ticks_from_ns(rem_ns);
                uint64_t cur_ticks = kbase_arch_cntvct();
-               uint64_t deadline_ticks = cur_ticks + (spin_ticks ? spin_ticks : 1ull);
+               uint64_t deadline_ticks = cur_ticks + spin_ticks;
                uint32_t iter = 0;
                while (cur_ticks < deadline_ticks) {
                   if (timeline_virtio_should_read_payload(timeline->dev, v_qids, v_gens, v_targets, v_cnt))
@@ -781,10 +781,10 @@ virtio_try_spin:
       if (spin_start && spin_start < spin_limit) {
          uint64_t rem_ns = spin_limit - spin_start;
          uint64_t frq = kbase_arch_cntfrq();
-         uint64_t spin_ticks = ((__uint128_t)rem_ns * frq) / 1000000000ull;
+         uint64_t spin_ticks = timeline_fast_ticks_from_ns(rem_ns);
          uint64_t wfe_min_ticks = (100ull * frq) / 1000000ull;
          uint64_t cur_ticks = kbase_arch_cntvct();
-         uint64_t deadline_ticks = cur_ticks + (spin_ticks ? spin_ticks : 1ull);
+         uint64_t deadline_ticks = cur_ticks + spin_ticks;
          while (cur_ticks < deadline_ticks) {
             read_result = timeline_read_payload(timeline, &payload);
             if (read_result != VK_SUCCESS)

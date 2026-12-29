@@ -18,7 +18,9 @@
 #include "panvk_kbase_device.h"
 #include "panvk_kbase_sync.h"
 #include "panvk_kbase_timeline.h"
+#ifndef _WIN32
 #include <sys/ioctl.h>
+#endif
 #endif
 #include "vk_cmd_enqueue_entrypoints.h"
 #include "vk_common_entrypoints.h"
@@ -643,7 +645,9 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
    device->vk.shader_ops = &panvk_per_arch(device_shader_ops);
    device->vk.check_status = panvk_device_check_status;
    device->vk.get_timestamp = panvk_device_get_timestamp;
+#ifndef _WIN32
    device->vk.copy_sync_payloads = vk_drm_syncobj_copy_payloads;
+#endif
 #ifdef HAVE_PAN_KMOD_KBASE
    if (physical_device->kmod.dev->ops == &kbase_kmod_ops)
       device->vk.copy_sync_payloads = NULL;
@@ -708,6 +712,7 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
    } else
 #endif
    {
+#ifndef _WIN32
       int fd = os_dupfd_cloexec(physical_device->kmod.dev->fd);
       if (fd < 0) {
          result = VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -718,6 +723,7 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
          &device->kmod.allocator);
       if (!device->kmod.dev)
          close(fd);
+#endif
    }
 
    if (!device->kmod.dev) {

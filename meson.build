@@ -362,7 +362,7 @@ with_vdrm = [
   with_amdgpu_virtio,
   freedreno_kmds.contains('virtio'),
   with_gallium_asahi,
-  with_panfrost_vdrm,
+  with_panfrost_vdrm and host_machine.system() != 'windows',
   with_asahi_vk,
   with_intel_virtio,
 ].contains(true)

@@ -10,6 +10,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "git_sha1.h"
 #include "util/build_id.h"
 #include "panvk_drirc.h"
 #include "util/mesa-blake3.h"
@@ -131,7 +132,13 @@ VKAPI_ATTR VkResult VKAPI_CALL
 panvk_EnumerateInstanceVersion(uint32_t *pApiVersion)
 {
 #ifdef HAVE_PAN_KMOD_KBASE
-   if (os_get_option("PANVK_KBASE_DEVICE")) {
+   if (
+#ifdef _WIN32
+       true
+#else
+       os_get_option("PANVK_KBASE_DEVICE")
+#endif
+   ) {
       const char *experiment = getenv("PANVK_KBASE_EXPERIMENT");
       bool rollback_1_0 = false;
       bool rollback_1_1 = false;
@@ -360,6 +367,7 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
    panvk_debug_init();
    pan_trace_init();
 
+#if HAVE_BUILD_ID
    const struct build_id_note *note =
       build_id_find_nhdr_for_addr(panvk_CreateInstance);
    if (!note) {
@@ -372,6 +380,7 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
       return panvk_errorf(NULL, VK_ERROR_INITIALIZATION_FAILED,
                           "build-id too short.  It needs to be a SHA");
    }
+#endif
 
    pAllocator = pAllocator ?: vk_default_allocator();
    instance = vk_zalloc(pAllocator, sizeof(*instance), 8,
@@ -428,7 +437,15 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
    VG(VALGRIND_CREATE_MEMPOOL(instance, 0, false));
 
    STATIC_ASSERT(sizeof(instance->driver_build_sha) == BLAKE3_KEY_LEN);
+#if HAVE_BUILD_ID
    copy_build_id_to_sha1(instance->driver_build_sha, note);
+#else
+   {
+      static const char build_tag[] = "panvk-" PACKAGE_VERSION MESA_GIT_SHA1;
+      _mesa_blake3_compute(build_tag, sizeof(build_tag) - 1,
+                           instance->driver_build_sha);
+   }
+#endif
 
    *pInstance = panvk_instance_to_handle(instance);
 
@@ -468,7 +485,13 @@ panvk_EnumerateInstanceExtensionProperties(const char *pLayerName,
       return panvk_error(NULL, VK_ERROR_LAYER_NOT_PRESENT);
 
 #ifdef HAVE_PAN_KMOD_KBASE
-   if (os_get_option("PANVK_KBASE_DEVICE")) {
+   if (
+#ifdef _WIN32
+       true
+#else
+       os_get_option("PANVK_KBASE_DEVICE")
+#endif
+   ) {
       return vk_enumerate_instance_extension_properties(
          panvk_kbase_instance_extension_table(), pPropertyCount, pProperties);
    }

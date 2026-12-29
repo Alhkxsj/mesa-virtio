@@ -342,7 +342,11 @@ panvk_get_csif_props(const struct panvk_device *dev)
    if (panvk_device_uses_kbase(dev))
       return &dev->kbase.csif_info;
 #endif
+#ifdef _WIN32
+   UNREACHABLE("panthor_kmod is unavailable on Windows");
+#else
    return panthor_kmod_get_csif_props(dev->kmod.dev);
+#endif
 }
 
 static inline uint32_t
@@ -352,7 +356,11 @@ panvk_get_flush_id(const struct panvk_device *dev)
    if (panvk_device_uses_kbase(dev))
       return kbase_csf_context_flush_id(dev->kbase.ctx);
 #endif
+#ifdef _WIN32
+   return 0;
+#else
    return panthor_kmod_get_flush_id(dev->kmod.dev);
+#endif
 }
 
 static inline void

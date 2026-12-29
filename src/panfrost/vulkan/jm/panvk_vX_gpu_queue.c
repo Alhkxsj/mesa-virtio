@@ -173,7 +173,11 @@ panvk_queue_transfer_sync(struct panvk_gpu_queue *queue, uint32_t syncobj)
    ret = pan_kmod_ioctl(dev->drm_fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &handle);
    assert(!ret);
 
+#ifndef _WIN32
    close(handle.fd);
+#else
+   _close(handle.fd);
+#endif
 }
 
 static void

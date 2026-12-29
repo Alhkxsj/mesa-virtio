@@ -216,7 +216,7 @@ do {                       \
 /* Used to optionally mark structures with misaligned elements or size as
  * packed, to trade off performance for space.
  */
-#ifdef HAVE_FUNC_ATTRIBUTE_PACKED
+#if defined(HAVE_FUNC_ATTRIBUTE_PACKED) || defined(__clang__)
 #  if defined(__MINGW32__) || defined(__MINGW64__)
 #    define PACKED __attribute__((gcc_struct,__packed__))
 #  else

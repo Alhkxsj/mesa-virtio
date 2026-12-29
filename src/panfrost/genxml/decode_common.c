@@ -10,7 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/mman.h>
+#endif
 
 #include "lib/pan_props.h"
 #include "util/log.h"
@@ -74,7 +76,9 @@ pandecode_find_mapped_gpu_mem_containing(struct pandecode_context *ctx,
       pandecode_find_mapped_gpu_mem_containing_rw(ctx, addr);
 
    if (mem && mem->addr && !mem->ro) {
+#ifndef _WIN32
       mprotect(mem->addr, mem->length, PROT_READ);
+#endif
       mem->ro = true;
       util_dynarray_append(&ctx->ro_mappings, mem);
    }
@@ -129,7 +133,9 @@ pandecode_map_read_write(struct pandecode_context *ctx)
    util_dynarray_foreach(&ctx->ro_mappings, struct pandecode_mapped_memory *,
                          mem) {
       (*mem)->ro = false;
+#ifndef _WIN32
       mprotect((*mem)->addr, (*mem)->length, PROT_READ | PROT_WRITE);
+#endif
    }
    util_dynarray_clear(&ctx->ro_mappings);
 }

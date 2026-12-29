@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "c99_alloca.h"
 #include "util/bitset.h"
 #include "util/hash_table.h"
 #include "util/ralloc.h"

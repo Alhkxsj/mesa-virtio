@@ -4585,9 +4585,12 @@ panvk_deserialize_shader_variant(struct vk_device *vk_dev,
    }
 
    if (asm_str_size > 0) {
-      shader->asm_str = strndup(asm_str, asm_str_size);
-      if (shader->asm_str == NULL)
+      char *copy = malloc(asm_str_size + 1);
+      if (copy == NULL)
          return panvk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+      memcpy(copy, asm_str, asm_str_size);
+      copy[asm_str_size] = '\0';
+      shader->asm_str = copy;
    }
 
    result = panvk_shader_upload(device, shader, pAllocator);
