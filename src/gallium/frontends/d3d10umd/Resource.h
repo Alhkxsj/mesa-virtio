@@ -45,6 +45,16 @@ void APIENTRY CreateResource(
    D3D10DDI_HRESOURCE hResource,
    D3D10DDI_HRTRESOURCE hRTResource);
 
+SIZE_T APIENTRY CalcPrivateResourceSize11(
+   D3D10DDI_HDEVICE hDevice,
+   __in const D3D11DDIARG_CREATERESOURCE *pCreateResource);
+
+void APIENTRY CreateResource11(
+   D3D10DDI_HDEVICE hDevice,
+   __in const D3D11DDIARG_CREATERESOURCE *pCreateResource,
+   D3D10DDI_HRESOURCE hResource,
+   D3D10DDI_HRTRESOURCE hRTResource);
+
 SIZE_T APIENTRY CalcPrivateOpenedResourceSize(
    D3D10DDI_HDEVICE hDevice,
    __in const D3D10DDIARG_OPENRESOURCE *pOpenResource);
@@ -56,6 +66,8 @@ void APIENTRY OpenResource(
    D3D10DDI_HRTRESOURCE hRTResource);
 
 void APIENTRY DestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource);
+
+struct Device;
 
 void APIENTRY ResourceMap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
                  UINT SubResource, D3D10_DDI_MAP DDIMap, UINT Flags,

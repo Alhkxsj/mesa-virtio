@@ -180,7 +180,17 @@ opcode_info[D3D10_SB_NUM_OPCODES] = {
    {_(D3D10_1_SB_OPCODE_LOD),                            0, 0, OP_NOT_DONE},
    {_(D3D10_1_SB_OPCODE_GATHER4),                        0, 0, OP_NOT_DONE},
    {_(D3D10_1_SB_OPCODE_SAMPLE_POS),                     0, 0, OP_NOT_DONE},
-   {_(D3D10_1_SB_OPCODE_SAMPLE_INFO),                    0, 0, OP_NOT_DONE}
+   {_(D3D10_1_SB_OPCODE_SAMPLE_INFO),                    0, 0, OP_NOT_DONE},
+   [D3D11_SB_OPCODE_BUFINFO]                  = {_(D3D11_SB_OPCODE_BUFINFO),                  1, 1, 0},
+   [D3D11_SB_OPCODE_DERIV_RTX_COARSE]         = {_(D3D11_SB_OPCODE_DERIV_RTX_COARSE),         1, 1, OP_SATURATE},
+   [D3D11_SB_OPCODE_DERIV_RTX_FINE]           = {_(D3D11_SB_OPCODE_DERIV_RTX_FINE),           1, 1, OP_SATURATE},
+   [D3D11_SB_OPCODE_DERIV_RTY_COARSE]         = {_(D3D11_SB_OPCODE_DERIV_RTY_COARSE),         1, 1, OP_SATURATE},
+   [D3D11_SB_OPCODE_DERIV_RTY_FINE]           = {_(D3D11_SB_OPCODE_DERIV_RTY_FINE),           1, 1, OP_SATURATE},
+   [D3D11_SB_OPCODE_RCP]                      = {_(D3D11_SB_OPCODE_RCP),                      1, 1, OP_SATURATE},
+   [D3D11_SB_OPCODE_DCL_RESOURCE_RAW]         = {_(D3D11_SB_OPCODE_DCL_RESOURCE_RAW),         1, 0, OP_DCL},
+   [D3D11_SB_OPCODE_DCL_RESOURCE_STRUCTURED]  = {_(D3D11_SB_OPCODE_DCL_RESOURCE_STRUCTURED),  1, 0, OP_DCL},
+   [D3D11_SB_OPCODE_LD_RAW]                   = {_(D3D11_SB_OPCODE_LD_RAW),                   1, 2, 0},
+   [D3D11_SB_OPCODE_LD_STRUCTURED]            = {_(D3D11_SB_OPCODE_LD_STRUCTURED),            1, 3, 0},
 };
 
 #undef _
@@ -220,7 +230,9 @@ static void
 parse_relative_operand(const unsigned **curr,
                        struct Shader_relative_operand *operand)
 {
-   assert(!DECODE_IS_D3D10_SB_OPERAND_EXTENDED(**curr));
+   bool extended = DECODE_IS_D3D10_SB_OPERAND_EXTENDED(**curr);
+   D3D10_SB_OPERAND_INDEX_DIMENSION dim = DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(**curr);
+
    assert(DECODE_D3D10_SB_OPERAND_NUM_COMPONENTS(**curr) == D3D10_SB_OPERAND_4_COMPONENT);
    assert(DECODE_D3D10_SB_OPERAND_4_COMPONENT_SELECTION_MODE(**curr) == D3D10_SB_OPERAND_4_COMPONENT_SELECT_1_MODE);
 
@@ -232,18 +244,19 @@ parse_relative_operand(const unsigned **curr,
    /* Index dimension. */
    assert(DECODE_D3D10_SB_OPERAND_INDEX_REPRESENTATION(0, **curr) == D3D10_SB_OPERAND_INDEX_IMMEDIATE32);
 
-   if (DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(**curr) == D3D10_SB_OPERAND_INDEX_1D) {
-      (*curr)++;
-      operand->index[0].imm = **curr;
-   } else {
-      assert(DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(**curr) == D3D10_SB_OPERAND_INDEX_2D);
-      (*curr)++;
-      operand->index[0].imm = **curr;
-      (*curr)++;
-      operand->index[1].imm = **curr;
-
-   }
    (*curr)++;
+   while (extended) {
+      extended = (**curr & 0x80000000u) != 0;
+      (*curr)++;
+   }
+
+   if (dim == D3D10_SB_OPERAND_INDEX_1D) {
+      operand->index[0].imm = *(*curr)++;
+   } else {
+      assert(dim == D3D10_SB_OPERAND_INDEX_2D);
+      operand->index[0].imm = *(*curr)++;
+      operand->index[1].imm = *(*curr)++;
+   }
 }
 
 static void
@@ -389,11 +402,7 @@ Shader_parse_opcode(struct Shader_parser *parser,
 
    curr++;
 
-   if (opcode_is_extended) {
-      /* NOTE: DECODE_IS_D3D10_SB_OPCODE_DOUBLE_EXTENDED is broken.
-       */
-      assert(!((*curr & D3D10_SB_OPERAND_DOUBLE_EXTENDED_MASK) >> D3D10_SB_OPERAND_DOUBLE_EXTENDED_SHIFT));
-
+   while (opcode_is_extended) {
       switch (DECODE_D3D10_SB_EXTENDED_OPCODE_TYPE(*curr)) {
       case D3D10_SB_EXTENDED_OPCODE_EMPTY:
          break;
@@ -403,13 +412,14 @@ Shader_parse_opcode(struct Shader_parser *parser,
          opcode->imm_texel_offset.w = DECODE_IMMEDIATE_D3D10_SB_ADDRESS_OFFSET(D3D10_SB_IMMEDIATE_ADDRESS_OFFSET_W, *curr);
          break;
       default:
-         assert(0);
+         break;
       }
 
+      opcode_is_extended = (*curr & 0x80000000u) != 0;
       curr++;
    }
 
-   if (info->flags & OP_NOT_DONE) {
+   if (!info->name || (info->flags & OP_NOT_DONE)) {
       /* XXX: Need to figure out the number of operands for this opcode.
        *      Should be okay to continue execution -- we have enough info
        *      to skip to the next instruction.
@@ -425,9 +435,10 @@ Shader_parse_opcode(struct Shader_parser *parser,
 
    /* Destination operands. */
    for (i = 0; i < info->num_dst; i++) {
+      bool extended;
       D3D10_SB_OPERAND_NUM_COMPONENTS num_components;
 
-      assert(!DECODE_IS_D3D10_SB_OPERAND_EXTENDED(*curr));
+      extended = DECODE_IS_D3D10_SB_OPERAND_EXTENDED(*curr);
 
       num_components = DECODE_D3D10_SB_OPERAND_NUM_COMPONENTS(*curr);
       if (num_components == D3D10_SB_OPERAND_4_COMPONENT) {
@@ -445,6 +456,14 @@ Shader_parse_opcode(struct Shader_parser *parser,
       }
 
       parse_operand(&curr, &opcode->dst[i].base);
+
+      /* Consume extended operand modifier tokens (e.g. min-precision hints
+       * {min2_8f}, {min16f}, {min16i}, {min16u}) before register indices. */
+      while (extended) {
+         extended = (*curr & 0x80000000u) != 0;
+         curr++;
+      }
+
       parse_operand_index(&curr, &opcode->dst[i].base);
    }
 
@@ -495,7 +514,8 @@ Shader_parse_opcode(struct Shader_parser *parser,
           */
          assert(num_components == D3D10_SB_OPERAND_0_COMPONENT);
          assert(DECODE_D3D10_SB_OPERAND_TYPE(*curr) == D3D10_SB_OPERAND_TYPE_SAMPLER ||
-                DECODE_D3D10_SB_OPERAND_TYPE(*curr) == D3D10_SB_OPERAND_TYPE_LABEL);
+                DECODE_D3D10_SB_OPERAND_TYPE(*curr) == D3D10_SB_OPERAND_TYPE_LABEL ||
+                DECODE_D3D10_SB_OPERAND_TYPE(*curr) == D3D10_SB_OPERAND_TYPE_RESOURCE);
 
          opcode->src[i].swizzle[0] = D3D10_SB_4_COMPONENT_X;
          opcode->src[i].swizzle[1] = D3D10_SB_4_COMPONENT_Y;
@@ -506,11 +526,7 @@ Shader_parse_opcode(struct Shader_parser *parser,
       parse_operand(&curr, &opcode->src[i].base);
 
       opcode->src[i].modifier = D3D10_SB_OPERAND_MODIFIER_NONE;
-      if (extended) {
-         /* NOTE: DECODE_IS_D3D10_SB_OPERAND_DOUBLE_EXTENDED is broken.
-          */
-         assert(!((*curr & D3D10_SB_OPERAND_DOUBLE_EXTENDED_MASK) >> D3D10_SB_OPERAND_DOUBLE_EXTENDED_SHIFT));
-
+      while (extended) {
          switch (DECODE_D3D10_SB_EXTENDED_OPERAND_TYPE(*curr)) {
          case D3D10_SB_EXTENDED_OPERAND_EMPTY:
             break;
@@ -520,9 +536,10 @@ Shader_parse_opcode(struct Shader_parser *parser,
             break;
 
          default:
-            assert(0);
+            break;
          }
 
+         extended = (*curr & 0x80000000u) != 0;
          curr++;
       }
 
@@ -585,6 +602,9 @@ Shader_parse_opcode(struct Shader_parser *parser,
       break;
    case D3D10_SB_OPCODE_DCL_INDEX_RANGE:
       opcode->specific.index_range_count = *curr++;
+      break;
+   case D3D11_SB_OPCODE_DCL_RESOURCE_STRUCTURED:
+      opcode->specific.dcl_resource_stride = *curr++;
       break;
    default:
       break;

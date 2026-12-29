@@ -248,8 +248,9 @@ ImportSurface(Device *d, Resource *r, HANDLE rt, D3DKMT_HANDLE id,
    r->resource = screen->resource_from_handle(screen, &t, &wh, 0);
    if (!r->resource)
       return E_FAIL;
-   r->allocation = id;
-   r->runtime = rt;
+   r->scanout_primary = q.primary != 0;
+   r->runtime_allocation = id;
+   r->shared_runtime_resource = rt;
    r->MipLevels = 1;
    return S_OK;
 }
@@ -361,6 +362,9 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
    Resource *pResource = CastResource(hResource);
 
    memset(pResource, 0, sizeof *pResource);
+   list_inithead(&pResource->rtv_list);
+   list_inithead(&pResource->dsv_list);
+   list_inithead(&pResource->srv_list);
 
 #if 0
    if (pCreateResource->pPrimaryDesc) {
@@ -540,6 +544,9 @@ OpenResource(D3D10DDI_HDEVICE hDevice,                            // IN
 {
    Resource *r = CastResource(hResource);
    *r = {};
+   list_inithead(&r->rtv_list);
+   list_inithead(&r->dsv_list);
+   list_inithead(&r->srv_list);
    if (pOpenResource->NumAllocations != 1 || !pOpenResource->pOpenAllocationInfo2) {
       SetError(hDevice, E_INVALIDARG);
       return;
@@ -599,7 +606,7 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
    }
    free(pResource->transfers);
 
-   if (pResource->allocation) {
+   if (pResource->runtime_allocation) {
       struct pipe_fence_handle *fence = nullptr;
       pipe->flush(pipe, &fence, 0);
       if (fence) {
@@ -608,8 +615,8 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
       }
    }
    pipe_resource_reference(&pResource->resource, NULL);
-   if (pResource->allocation)
-      ReleaseAllocation(CastDevice(hDevice), pResource->runtime);
+   if (pResource->runtime_allocation)
+      ReleaseAllocation(CastDevice(hDevice), pResource->shared_runtime_resource);
 }
 
 
@@ -1082,6 +1089,41 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
       } else {
          pipe_texture_unmap(pipe, transfer);
       }
+   }
+}
+
+
+SIZE_T APIENTRY
+CalcPrivateResourceSize11(D3D10DDI_HDEVICE hDevice,                                // IN
+                          __in const D3D11DDIARG_CREATERESOURCE *pCreateResource)  // IN
+{
+   LOG_ENTRYPOINT();
+   return sizeof(Resource);
+}
+
+void APIENTRY
+CreateResource11(D3D10DDI_HDEVICE hDevice,                                // IN
+                 __in const D3D11DDIARG_CREATERESOURCE *pCreateResource,  // IN
+                 D3D10DDI_HRESOURCE hResource,                            // IN
+                 D3D10DDI_HRTRESOURCE hRTResource)                        // IN
+{
+   D3D10DDIARG_CREATERESOURCE desc10 = {};
+   desc10.pMipInfoList = pCreateResource->pMipInfoList;
+   desc10.pInitialDataUP = pCreateResource->pInitialDataUP;
+   desc10.ResourceDimension = pCreateResource->ResourceDimension;
+   desc10.Usage = pCreateResource->Usage;
+   desc10.BindFlags = pCreateResource->BindFlags;
+   desc10.MapFlags = pCreateResource->MapFlags;
+   desc10.MiscFlags = pCreateResource->MiscFlags;
+   desc10.Format = pCreateResource->Format;
+   desc10.SampleDesc = pCreateResource->SampleDesc;
+   desc10.MipLevels = pCreateResource->MipLevels;
+   desc10.ArraySize = pCreateResource->ArraySize;
+   desc10.pPrimaryDesc = pCreateResource->pPrimaryDesc;
+   CreateResource(hDevice, &desc10, hResource, hRTResource);
+   Resource *pResource = CastResource(hResource);
+   if (pResource) {
+      pResource->structure_byte_stride = pCreateResource->ByteStride;
    }
 }
 

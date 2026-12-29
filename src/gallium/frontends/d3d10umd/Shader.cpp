@@ -75,10 +75,9 @@ CreateEmptyShader(Device *pDevice,
    ureg_END(ureg);
 
    tokens = ureg_get_tokens(ureg, &nr_tokens);
+   ureg_destroy(ureg);
    if (!tokens)
       return NULL;
-
-   ureg_destroy(ureg);
 
    struct pipe_shader_state state;
    memset(&state, 0, sizeof state);
@@ -99,8 +98,6 @@ CreateEmptyShader(Device *pDevice,
       handle = NULL;
       assert(0);
    }
-   assert(handle);
-
    ureg_free_tokens(tokens);
 
    return handle;
@@ -200,12 +197,24 @@ SetSamplers(mesa_shader_stage shader_type,     // IN
    struct pipe_context *pipe = pDevice->pipe;
 
    void **samplers = pDevice->samplers[shader_type];
+   bool changed = false;
+   UINT bound_count = 0;
    for (UINT i = 0; i < NumSamplers; i++) {
       assert(Offset + i < PIPE_MAX_SAMPLERS);
-      samplers[Offset + i] = CastPipeSamplerState(phSamplers[i]);
+      if (Offset + i < PIPE_MAX_SAMPLERS) {
+         void *s = CastPipeSamplerState(phSamplers[i]);
+         if (samplers[Offset + i] != s) {
+            samplers[Offset + i] = s;
+            changed = true;
+         }
+         bound_count = i + 1;
+      }
    }
 
-   pipe->bind_sampler_states(pipe, shader_type, 0, PIPE_MAX_SAMPLERS, samplers);
+   if (changed && bound_count > 0) {
+      pipe->bind_sampler_states(pipe, shader_type, Offset, bound_count,
+                                &samplers[Offset]);
+   }
 }
 
 
@@ -232,11 +241,15 @@ SetShaderResources(mesa_shader_stage shader_type,                  // IN
    assert(Offset + NumViews <= D3D10_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
 
    struct pipe_sampler_view **sampler_views = pDevice->sampler_views[shader_type];
+   ShaderResourceView **bound_srvs = pDevice->bound_srvs[shader_type];
+   UINT bound_count = 0;
    for (UINT i = 0; i < NumViews; i++) {
-      struct pipe_sampler_view *sampler_view =
-            CastPipeShaderResourceView(phShaderResourceViews[i]);
+      ShaderResourceView *srv = CastShaderResourceView(phShaderResourceViews[i]);
+      struct pipe_sampler_view *sampler_view = srv ? srv->handle : NULL;
       if (Offset + i < PIPE_MAX_SHADER_SAMPLER_VIEWS) {
          sampler_views[Offset + i] = sampler_view;
+         bound_srvs[Offset + i] = srv;
+         bound_count = i + 1;
       } else {
          if (sampler_view) {
             LOG_UNSUPPORTED(true);
@@ -245,12 +258,10 @@ SetShaderResources(mesa_shader_stage shader_type,                  // IN
       }
    }
 
-   /*
-    * XXX: Now that the semantics are actually the same in gallium, should
-    * probably think about not updating all always... It should just work.
-    */
-   pipe->set_sampler_views(pipe, shader_type, 0, PIPE_MAX_SHADER_SAMPLER_VIEWS,
-                           0, sampler_views);
+   if (bound_count > 0) {
+      pipe->set_sampler_views(pipe, shader_type, Offset, bound_count,
+                              0, &sampler_views[Offset]);
+   }
 }
 
 
@@ -294,19 +305,49 @@ DestroyShader(D3D10DDI_HDEVICE hDevice,   // IN
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
+   Device *pDevice = CastDevice(hDevice);
+   struct pipe_context *pipe = pDevice->pipe;
    Shader *pShader = CastShader(hShader);
+
+   if (pDevice->bound_empty_gs == pShader) {
+      pDevice->bound_empty_gs = NULL;
+   }
+   if (pDevice->bound_vs == pShader) {
+      pDevice->bound_vs = NULL;
+   }
+   if (pDevice->so_vs_handle &&
+       (pDevice->so_vs_key == pShader || pDevice->so_gs_key == pShader)) {
+      if (pDevice->bound_vs_pipe_valid &&
+          pDevice->bound_vs_pipe_handle == pDevice->so_vs_handle) {
+         pipe->bind_vs_state(pipe, pDevice->empty_vs);
+         pDevice->bound_vs_pipe_handle = pDevice->empty_vs;
+         pDevice->bound_vs_pipe_valid = true;
+      }
+      pipe->delete_vs_state(pipe, pDevice->so_vs_handle);
+      pDevice->so_vs_handle = NULL;
+      pDevice->so_vs_key = NULL;
+      pDevice->so_gs_key = NULL;
+   }
 
    if (pShader->handle) {
       switch (pShader->type) {
       case MESA_SHADER_FRAGMENT:
+         if (pDevice->bound_fs_pipe_valid && pDevice->bound_fs_pipe_handle == pShader->handle) {
+            pDevice->bound_fs_pipe_handle = NULL;
+            pDevice->bound_fs_pipe_valid = false;
+         }
          pipe->delete_fs_state(pipe, pShader->handle);
          break;
       case MESA_SHADER_VERTEX:
+         if (pDevice->bound_vs_pipe_valid && pDevice->bound_vs_pipe_handle == pShader->handle) {
+            pDevice->bound_vs_pipe_handle = NULL;
+            pDevice->bound_vs_pipe_valid = false;
+         }
          pipe->delete_vs_state(pipe, pShader->handle);
          break;
       case MESA_SHADER_GEOMETRY:
-         pipe->delete_gs_state(pipe, pShader->handle);
+         if (pipe->delete_gs_state)
+            pipe->delete_gs_state(pipe, pShader->handle);
          break;
       default:
          assert(0);
@@ -581,7 +622,11 @@ VsSetShader(D3D10DDI_HDEVICE hDevice,  // IN
       state = pDevice->empty_vs;
    }
 
-   pipe->bind_vs_state(pipe, state);
+   if (!pDevice->bound_vs_pipe_valid || pDevice->bound_vs_pipe_handle != state) {
+      pipe->bind_vs_state(pipe, state);
+      pDevice->bound_vs_pipe_handle = state;
+      pDevice->bound_vs_pipe_valid = true;
+   }
 }
 
 
@@ -683,9 +728,10 @@ CreateGeometryShader(D3D10DDI_HDEVICE hDevice,                                //
    pShader->output_resolved = true;
 
    memset(&pShader->state, 0, sizeof pShader->state);
-   pShader->state.tokens = Shader_tgsi_translate(pShaderCode, pShader->output_mapping);
-
-   pShader->handle = pipe->create_gs_state(pipe, &pShader->state);
+   /* Valhall v9 D3D10/11 UMD emits TGSI; do NOT hand TGSI Geometry Shaders to
+    * experimental OpenGL 4.6 libpoly pan_exp_create_gs_state (which expects
+    * GLSL NIR and crashes LogonUI.exe / WGF11 inside execute_single_poly_draw). */
+   pShader->handle = NULL;
 }
 
 
@@ -711,14 +757,18 @@ GsSetShader(D3D10DDI_HDEVICE hDevice,  // IN
    void *state = CastPipeShader(hShader);
    Shader *pShader = CastShader(hShader);
 
-   assert(pipe->bind_gs_state);
-
-   if (pShader && !pShader->state.tokens) {
+   if (pShader && !pShader->state.tokens &&
+       pShader->state.stream_output.num_outputs > 0) {
+      /* Passthrough Stream-Output GS: attach stream_output directly onto the
+       * active Vertex Shader CSO in ResolveState so Valhall v9 hardware XFB
+       * executes natively (even when experimental GL4.6 bind_gs_state exists). */
       pDevice->bound_empty_gs = pShader;
    } else {
       pDevice->bound_empty_gs = NULL;
-      pipe->bind_gs_state(pipe, state);
    }
+   /* Never bind a non-NULL TGSI GS into pan_exp_poly_draw_vbo. */
+   if (pipe->bind_gs_state)
+      pipe->bind_gs_state(pipe, NULL);
 }
 
 
@@ -742,6 +792,8 @@ GsSetShaderResources(D3D10DDI_HDEVICE hDevice,                                  
 {
    LOG_ENTRYPOINT();
 
+   if (!CastPipeContext(hDevice)->bind_gs_state)
+      return;
    SetShaderResources(MESA_SHADER_GEOMETRY, hDevice, Offset, NumViews, phShaderResourceViews);
 }
 
@@ -765,6 +817,8 @@ GsSetConstantBuffers(D3D10DDI_HDEVICE hDevice,                                  
 {
    LOG_ENTRYPOINT();
 
+   if (!CastPipeContext(hDevice)->bind_gs_state)
+      return;
    SetConstantBuffers(MESA_SHADER_GEOMETRY,
                       hDevice, StartBuffer, NumBuffers, phBuffers);
 }
@@ -788,6 +842,8 @@ GsSetSamplers(D3D10DDI_HDEVICE hDevice,                                       //
 {
    LOG_ENTRYPOINT();
 
+   if (!CastPipeContext(hDevice)->bind_gs_state)
+      return;
    SetSamplers(MESA_SHADER_GEOMETRY, hDevice, Offset, NumSamplers, phSamplers);
 }
 
@@ -903,7 +959,90 @@ CreateGeometryShaderWithStreamOutput(
       }
    }
 
-   pShader->handle = pipe->create_gs_state(pipe, &pShader->state);
+   /* Never pass TGSI Geometry Shaders into experimental GL 4.6 pan_exp_create_gs_state. */
+   pShader->handle = NULL;
+}
+
+
+SIZE_T APIENTRY
+CalcPrivateGeometryShaderWithStreamOutput11(
+   D3D10DDI_HDEVICE hDevice,
+   __in const D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *pData,
+   __in const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)
+{
+   (void)hDevice;
+   (void)pData;
+   (void)pSignatures;
+   return sizeof(Shader);
+}
+
+
+void APIENTRY
+CreateGeometryShaderWithStreamOutput11(
+   D3D10DDI_HDEVICE hDevice,
+   __in const D3D11DDIARG_CREATEGEOMETRYSHADERWITHSTREAMOUTPUT *pData,
+   D3D10DDI_HSHADER hShader,
+   D3D10DDI_HRTSHADER hRTShader,
+   __in const D3D10DDIARG_STAGE_IO_SIGNATURES *pSignatures)
+{
+   (void)hRTShader;
+   (void)pSignatures;
+   struct pipe_context *pipe = CastPipeContext(hDevice);
+   Shader *pShader = CastShader(hShader);
+   int total_components[PIPE_MAX_SO_BUFFERS] = {0};
+   unsigned num_holes = 0;
+
+   pShader->type = MESA_SHADER_GEOMETRY;
+
+   memset(&pShader->state, 0, sizeof pShader->state);
+   if (pData->pShaderCode) {
+      pShader->state.tokens = Shader_tgsi_translate(pData->pShaderCode,
+                                                    pShader->output_mapping);
+   }
+   pShader->output_resolved = (pShader->state.tokens != NULL);
+
+   for (unsigned i = 0; i < pData->NumEntries; ++i) {
+      CONST D3D11DDIARG_STREAM_OUTPUT_DECLARATION_ENTRY *pOutputStreamDecl =
+         &pData->pOutputStreamDecl[i];
+      BYTE RegisterMask = pOutputStreamDecl->RegisterMask;
+      unsigned start_component = 0;
+      unsigned num_components = 0;
+      if (RegisterMask) {
+         while ((RegisterMask & 1) == 0) {
+            ++start_component;
+            RegisterMask >>= 1;
+         }
+         while (RegisterMask) {
+            ++num_components;
+            RegisterMask >>= 1;
+         }
+      }
+
+      if (pOutputStreamDecl->RegisterIndex == 0xffffffff) {
+         ++num_holes;
+      } else {
+         unsigned idx = i - num_holes;
+         pShader->state.stream_output.output[idx].start_component = start_component;
+         pShader->state.stream_output.output[idx].num_components = num_components;
+         pShader->state.stream_output.output[idx].output_buffer = pOutputStreamDecl->OutputSlot;
+         pShader->state.stream_output.output[idx].register_index =
+            ShaderFindOutputMapping(pShader, pOutputStreamDecl->RegisterIndex);
+         pShader->state.stream_output.output[idx].dst_offset =
+            total_components[pOutputStreamDecl->OutputSlot];
+      }
+      total_components[pOutputStreamDecl->OutputSlot] += num_components;
+   }
+   pShader->state.stream_output.num_outputs = pData->NumEntries - num_holes;
+   for (unsigned i = 0; i < PIPE_MAX_SO_BUFFERS; ++i) {
+      if (pData->BufferStridesInBytes && i < pData->NumStrides && pData->BufferStridesInBytes[i]) {
+         pShader->state.stream_output.stride[i] = pData->BufferStridesInBytes[i] / sizeof(float);
+      } else {
+         pShader->state.stream_output.stride[i] = total_components[i];
+      }
+   }
+
+   /* Never pass TGSI Geometry Shaders into experimental GL 4.6 pan_exp_create_gs_state. */
+   pShader->handle = NULL;
 }
 
 
@@ -933,28 +1072,34 @@ SoSetTargets(D3D10DDI_HDEVICE hDevice,                                     // IN
 
    assert(SOTargets + ClearTargets <= PIPE_MAX_SO_BUFFERS);
 
+   unsigned pipe_offsets[PIPE_MAX_SO_BUFFERS] = {0};
    for (i = 0; i < SOTargets; ++i) {
       Resource *resource = CastResource(phResource[i]);
       struct pipe_resource *buffer = CastPipeResource(phResource[i]);
       struct pipe_stream_output_target *so_target =
          resource ? resource->so_target : NULL;
+      const unsigned req_off = pOffsets ? pOffsets[i] : 0u;
+      const bool append = (req_off == 0xffffffffu);
+      const unsigned byte_off = append ? (so_target ? so_target->buffer_offset : 0u) : req_off;
 
       if (buffer) {
-         unsigned buffer_size = buffer->width0;
+         unsigned buffer_size = buffer->width0 > byte_off ? (buffer->width0 - byte_off) : 0u;
 
          if (!so_target ||
              so_target->buffer != buffer ||
+             so_target->buffer_offset != byte_off ||
              so_target->buffer_size != buffer_size) {
             if (so_target) {
                pipe_so_target_reference(&so_target, NULL);
             }
             so_target = pipe->create_stream_output_target(pipe, buffer,
-                                                          0,/*buffer offset*/
+                                                          byte_off,
                                                           buffer_size);
             resource->so_target = so_target;
          }
       }
       pDevice->so_targets[i] = so_target;
+      pipe_offsets[i] = append ? 0xffffffffu : 0u;
    }
 
    for (i = 0; i < ClearTargets; ++i) {
@@ -967,7 +1112,7 @@ SoSetTargets(D3D10DDI_HDEVICE hDevice,                                     // IN
    }
 
    pipe->set_stream_output_targets(pipe, SOTargets, pDevice->so_targets,
-                                   pOffsets, MESA_PRIM_UNKNOWN);
+                                   pipe_offsets, MESA_PRIM_UNKNOWN);
 }
 
 
@@ -1032,7 +1177,11 @@ PsSetShader(D3D10DDI_HDEVICE hDevice,  // IN
       state = pDevice->empty_fs;
    }
 
-   pipe->bind_fs_state(pipe, state);
+   if (!pDevice->bound_fs_pipe_valid || pDevice->bound_fs_pipe_handle != state) {
+      pipe->bind_fs_state(pipe, state);
+      pDevice->bound_fs_pipe_handle = state;
+      pDevice->bound_fs_pipe_valid = true;
+   }
 }
 
 
@@ -1196,12 +1345,16 @@ CreateShaderResourceView(
 
    struct pipe_context *pipe = CastPipeContext(hDevice);
    ShaderResourceView *pSRView = CastShaderResourceView(hShaderResourceView);
+   Resource *pRes = CastResource(pCreateSRView->hDrvResource);
    struct pipe_resource *resource;
    enum pipe_format format;
 
+   memset(pSRView, 0, sizeof *pSRView);
+   list_inithead(&pSRView->link);
+
    struct pipe_sampler_view desc;
    memset(&desc, 0, sizeof desc);
-   resource = CastPipeResource(pCreateSRView->hDrvResource);
+   resource = pRes ? pRes->resource : NULL;
    format = FormatTranslate(pCreateSRView->Format, false);
 
    u_sampler_view_default_template(&desc,
@@ -1250,7 +1403,12 @@ CreateShaderResourceView(
       return;
    }
 
+   pSRView->tmpl = desc;
    pSRView->handle = pipe->create_sampler_view(pipe, resource, &desc);
+   if (pRes) {
+      pSRView->owner = pRes;
+      list_addtail(&pSRView->link, &pRes->srv_list);
+   }
 }
 
 
@@ -1276,12 +1434,16 @@ CreateShaderResourceView1(
 
    struct pipe_context *pipe = CastPipeContext(hDevice);
    ShaderResourceView *pSRView = CastShaderResourceView(hShaderResourceView);
+   Resource *pRes = CastResource(pCreateSRView->hDrvResource);
    struct pipe_resource *resource;
    enum pipe_format format;
 
+   memset(pSRView, 0, sizeof *pSRView);
+   list_inithead(&pSRView->link);
+
    struct pipe_sampler_view desc;
    memset(&desc, 0, sizeof desc);
-   resource = CastPipeResource(pCreateSRView->hDrvResource);
+   resource = pRes ? pRes->resource : NULL;
    format = FormatTranslate(pCreateSRView->Format, false);
 
    u_sampler_view_default_template(&desc,
@@ -1332,8 +1494,276 @@ CreateShaderResourceView1(
       return;
    }
 
+   pSRView->tmpl = desc;
    pSRView->handle = pipe->create_sampler_view(pipe, resource, &desc);
+   if (pRes) {
+      pSRView->owner = pRes;
+      list_addtail(&pSRView->link, &pRes->srv_list);
+   }
 }
+
+
+SIZE_T APIENTRY
+CalcPrivateShaderResourceViewSize11(
+   D3D10DDI_HDEVICE hDevice,
+   __in const D3D11DDIARG_CREATESHADERRESOURCEVIEW *pCreateSRView)
+{
+   (void)hDevice;
+   (void)pCreateSRView;
+   return sizeof(ShaderResourceView);
+}
+
+
+void APIENTRY
+CreateShaderResourceView11(
+   D3D10DDI_HDEVICE hDevice,
+   __in const D3D11DDIARG_CREATESHADERRESOURCEVIEW *pCreateSRView,
+   D3D10DDI_HSHADERRESOURCEVIEW hShaderResourceView,
+   D3D10DDI_HRTSHADERRESOURCEVIEW hRTShaderResourceView)
+{
+   (void)hRTShaderResourceView;
+   LOG_ENTRYPOINT();
+
+   struct pipe_context *pipe = CastPipeContext(hDevice);
+   ShaderResourceView *pSRView = CastShaderResourceView(hShaderResourceView);
+   Resource *pRes = CastResource(pCreateSRView->hDrvResource);
+   struct pipe_resource *resource = pRes ? pRes->resource : NULL;
+   enum pipe_format format = PIPE_FORMAT_NONE;
+
+   memset(pSRView, 0, sizeof *pSRView);
+   list_inithead(&pSRView->link);
+
+   struct pipe_sampler_view desc;
+   memset(&desc, 0, sizeof desc);
+
+   if (pCreateSRView->ResourceDimension == D3D10DDIRESOURCE_BUFFER ||
+       pCreateSRView->ResourceDimension == D3D11DDIRESOURCE_BUFFEREX) {
+      UINT firstElem = 0;
+      UINT numElems = 0;
+      UINT elemStride = 0;
+      bool isRaw = false;
+
+      if (pCreateSRView->ResourceDimension == D3D11DDIRESOURCE_BUFFEREX) {
+         firstElem = pCreateSRView->BufferEx.FirstElement;
+         numElems = pCreateSRView->BufferEx.NumElements;
+         isRaw = (pCreateSRView->BufferEx.Flags & D3D11_DDI_BUFFEREX_SRV_FLAG_RAW) != 0;
+      } else {
+         firstElem = pCreateSRView->Buffer.FirstElement;
+         numElems = pCreateSRView->Buffer.NumElements;
+      }
+
+      if (isRaw) {
+         format = PIPE_FORMAT_R32_UINT;
+         elemStride = 4u;
+      } else if (pCreateSRView->Format == DXGI_FORMAT_UNKNOWN) {
+         format = PIPE_FORMAT_R32_UINT;
+         elemStride = (pRes && pRes->structure_byte_stride) ? pRes->structure_byte_stride : 4u;
+      } else {
+         format = FormatTranslate(pCreateSRView->Format, false);
+         const struct util_format_description *fdesc = util_format_description(format);
+         elemStride = (fdesc->block.bits / 8) * fdesc->block.width;
+      }
+
+      u_sampler_view_default_template(&desc, resource, format);
+      UINT64 byteOffset = (UINT64)firstElem * elemStride;
+      UINT64 byteSize = (UINT64)numElems * elemStride;
+      if (resource) {
+         if (byteOffset > resource->width0)
+            byteOffset = resource->width0;
+         if (byteOffset + byteSize > resource->width0)
+            byteSize = resource->width0 - byteOffset;
+      }
+      desc.u.buf.offset = (unsigned)byteOffset;
+      desc.u.buf.size = (unsigned)byteSize;
+   } else {
+      format = FormatTranslate(pCreateSRView->Format, false);
+      u_sampler_view_default_template(&desc, resource, format);
+
+      switch (pCreateSRView->ResourceDimension) {
+      case D3D10DDIRESOURCE_TEXTURE1D:
+         desc.u.tex.first_level = pCreateSRView->Tex1D.MostDetailedMip;
+         desc.u.tex.last_level = pCreateSRView->Tex1D.MipLevels - 1 + desc.u.tex.first_level;
+         desc.u.tex.first_layer = pCreateSRView->Tex1D.FirstArraySlice;
+         desc.u.tex.last_layer = pCreateSRView->Tex1D.ArraySize - 1 + desc.u.tex.first_layer;
+         break;
+      case D3D10DDIRESOURCE_TEXTURE2D:
+         desc.u.tex.first_level = pCreateSRView->Tex2D.MostDetailedMip;
+         desc.u.tex.last_level = pCreateSRView->Tex2D.MipLevels - 1 + desc.u.tex.first_level;
+         desc.u.tex.first_layer = pCreateSRView->Tex2D.FirstArraySlice;
+         desc.u.tex.last_layer = pCreateSRView->Tex2D.ArraySize - 1 + desc.u.tex.first_layer;
+         break;
+      case D3D10DDIRESOURCE_TEXTURE3D:
+         desc.u.tex.first_level = pCreateSRView->Tex3D.MostDetailedMip;
+         desc.u.tex.last_level = pCreateSRView->Tex3D.MipLevels - 1 + desc.u.tex.first_level;
+         break;
+      case D3D10DDIRESOURCE_TEXTURECUBE:
+         desc.u.tex.first_level = pCreateSRView->TexCube.MostDetailedMip;
+         desc.u.tex.last_level = pCreateSRView->TexCube.MipLevels - 1 + desc.u.tex.first_level;
+         desc.u.tex.first_layer = pCreateSRView->TexCube.First2DArrayFace;
+         desc.u.tex.last_layer = 6 * pCreateSRView->TexCube.NumCubes - 1 +
+                                 pCreateSRView->TexCube.First2DArrayFace;
+         break;
+      default:
+         assert(0);
+         return;
+      }
+   }
+
+   pSRView->tmpl = desc;
+   pSRView->handle = pipe->create_sampler_view(pipe, resource, &desc);
+   if (pRes) {
+      pSRView->owner = pRes;
+      list_addtail(&pSRView->link, &pRes->srv_list);
+   }
+}
+
+
+void APIENTRY
+PsSetShaderWithIfaces(
+   D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader, UINT NumClassInstances,
+   __in_ecount(NumClassInstances) const UINT *pIfaces,
+   __in_ecount(NumClassInstances) const D3D11DDIARG_POINTERDATA *pPointerData)
+{
+   (void)NumClassInstances; (void)pIfaces; (void)pPointerData;
+   PsSetShader(hDevice, hShader);
+}
+
+void APIENTRY
+VsSetShaderWithIfaces(
+   D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader, UINT NumClassInstances,
+   __in_ecount(NumClassInstances) const UINT *pIfaces,
+   __in_ecount(NumClassInstances) const D3D11DDIARG_POINTERDATA *pPointerData)
+{
+   (void)NumClassInstances; (void)pIfaces; (void)pPointerData;
+   VsSetShader(hDevice, hShader);
+}
+
+void APIENTRY
+GsSetShaderWithIfaces(
+   D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader, UINT NumClassInstances,
+   __in_ecount(NumClassInstances) const UINT *pIfaces,
+   __in_ecount(NumClassInstances) const D3D11DDIARG_POINTERDATA *pPointerData)
+{
+   (void)NumClassInstances; (void)pIfaces; (void)pPointerData;
+   GsSetShader(hDevice, hShader);
+}
+
+void APIENTRY
+StubSetShaderWithIfaces(
+   D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader, UINT NumClassInstances,
+   __in_ecount(NumClassInstances) const UINT *pIfaces,
+   __in_ecount(NumClassInstances) const D3D11DDIARG_POINTERDATA *pPointerData)
+{
+   (void)hDevice; (void)hShader; (void)NumClassInstances; (void)pIfaces; (void)pPointerData;
+}
+
+void APIENTRY StubSetShader(D3D10DDI_HDEVICE hDevice, D3D10DDI_HSHADER hShader)
+{ (void)hDevice; (void)hShader; }
+
+void APIENTRY StubSetShaderResources(
+   D3D10DDI_HDEVICE hDevice, UINT Offset, UINT NumViews,
+   __in_ecount(NumViews) const D3D10DDI_HSHADERRESOURCEVIEW *phShaderResourceViews)
+{ (void)hDevice; (void)Offset; (void)NumViews; (void)phShaderResourceViews; }
+
+void APIENTRY StubSetSamplers(
+   D3D10DDI_HDEVICE hDevice, UINT Offset, UINT NumSamplers,
+   __in_ecount(NumSamplers) const D3D10DDI_HSAMPLER *phSamplers)
+{ (void)hDevice; (void)Offset; (void)NumSamplers; (void)phSamplers; }
+
+void APIENTRY StubSetConstantBuffers(
+   D3D10DDI_HDEVICE hDevice, UINT StartBuffer, UINT NumBuffers,
+   __in_ecount(NumBuffers) const D3D10DDI_HRESOURCE *phBuffers)
+{ (void)hDevice; (void)StartBuffer; (void)NumBuffers; (void)phBuffers; }
+
+SIZE_T APIENTRY CalcPrivateTessellationShaderSize11(
+   D3D10DDI_HDEVICE hDevice,
+   __in_ecount(pShaderCode[1]) const UINT *pShaderCode,
+   __in const D3D11DDIARG_TESSELLATION_IO_SIGNATURES *pSignatures)
+{ (void)hDevice; (void)pShaderCode; (void)pSignatures; return sizeof(Shader); }
+
+void APIENTRY CreateHullShader11(
+   D3D10DDI_HDEVICE hDevice,
+   __in_ecount(pShaderCode[1]) const UINT *pShaderCode,
+   D3D10DDI_HSHADER hShader, D3D10DDI_HRTSHADER hRTShader,
+   __in const D3D11DDIARG_TESSELLATION_IO_SIGNATURES *pSignatures)
+{
+   (void)pShaderCode; (void)hRTShader; (void)pSignatures;
+   Shader *pShader = CastShader(hShader);
+   if (pShader) memset(pShader, 0, sizeof *pShader);
+   SetError(hDevice, E_NOTIMPL);
+}
+
+void APIENTRY CreateDomainShader11(
+   D3D10DDI_HDEVICE hDevice,
+   __in_ecount(pShaderCode[1]) const UINT *pShaderCode,
+   D3D10DDI_HSHADER hShader, D3D10DDI_HRTSHADER hRTShader,
+   __in const D3D11DDIARG_TESSELLATION_IO_SIGNATURES *pSignatures)
+{
+   (void)pShaderCode; (void)hRTShader; (void)pSignatures;
+   Shader *pShader = CastShader(hShader);
+   if (pShader) memset(pShader, 0, sizeof *pShader);
+   SetError(hDevice, E_NOTIMPL);
+}
+
+void APIENTRY CreateComputeShader11(
+   D3D10DDI_HDEVICE hDevice,
+   __in_ecount(pShaderCode[1]) const UINT *pShaderCode,
+   D3D10DDI_HSHADER hShader, D3D10DDI_HRTSHADER hRTShader)
+{
+   (void)hDevice; (void)pShaderCode; (void)hRTShader;
+   Shader *pShader = CastShader(hShader);
+   if (pShader) memset(pShader, 0, sizeof *pShader);
+}
+
+SIZE_T APIENTRY CalcPrivateUnorderedAccessViewSize11(
+   D3D10DDI_HDEVICE hDevice,
+   __in const D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *pCreateUAV)
+{ (void)hDevice; (void)pCreateUAV; return sizeof(UINT64); }
+
+void APIENTRY CreateUnorderedAccessView11(
+   D3D10DDI_HDEVICE hDevice,
+   __in const D3D11DDIARG_CREATEUNORDEREDACCESSVIEW *pCreateUAV,
+   D3D11DDI_HUNORDEREDACCESSVIEW hUAV, D3D11DDI_HRTUNORDEREDACCESSVIEW hRTUAV)
+{
+   (void)hDevice; (void)pCreateUAV; (void)hRTUAV;
+   if (hUAV.pDrvPrivate) *(UINT64 *)hUAV.pDrvPrivate = 0;
+}
+
+void APIENTRY DestroyUnorderedAccessView11(
+   D3D10DDI_HDEVICE hDevice, D3D11DDI_HUNORDEREDACCESSVIEW hUAV)
+{ (void)hDevice; (void)hUAV; }
+
+void APIENTRY ClearUnorderedAccessViewUint11(
+   D3D10DDI_HDEVICE hDevice, D3D11DDI_HUNORDEREDACCESSVIEW hUAV, const UINT Color[4])
+{ (void)hDevice; (void)hUAV; (void)Color; }
+
+void APIENTRY ClearUnorderedAccessViewFloat11(
+   D3D10DDI_HDEVICE hDevice, D3D11DDI_HUNORDEREDACCESSVIEW hUAV, const FLOAT Color[4])
+{ (void)hDevice; (void)hUAV; (void)Color; }
+
+void APIENTRY CsSetUnorderedAccessViews11(
+   D3D10DDI_HDEVICE hDevice, UINT StartSlot, UINT NumViews,
+   __in_ecount(NumViews) const D3D11DDI_HUNORDEREDACCESSVIEW *phUAV,
+   __in_ecount(NumViews) const UINT *pUAVInitialCounts)
+{ (void)hDevice; (void)StartSlot; (void)NumViews; (void)phUAV; (void)pUAVInitialCounts; }
+
+void APIENTRY Dispatch11(D3D10DDI_HDEVICE hDevice, UINT X, UINT Y, UINT Z)
+{ (void)hDevice; (void)X; (void)Y; (void)Z; }
+
+void APIENTRY DispatchIndirect11(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hBuffer, UINT Offset)
+{ (void)hDevice; (void)hBuffer; (void)Offset; }
+
+void APIENTRY DrawIndexedInstancedIndirect11(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hBuffer, UINT Offset)
+{ (void)hDevice; (void)hBuffer; (void)Offset; }
+
+void APIENTRY DrawInstancedIndirect11(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hBuffer, UINT Offset)
+{ (void)hDevice; (void)hBuffer; (void)Offset; }
+
+void APIENTRY SetResourceMinLOD11(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource, FLOAT MinLOD)
+{ (void)hDevice; (void)hResource; (void)MinLOD; }
+
+void APIENTRY CopyStructureCount11(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hDst, UINT DstOffset, D3D11DDI_HUNORDEREDACCESSVIEW hSrc)
+{ (void)hDevice; (void)hDst; (void)DstOffset; (void)hSrc; }
 
 
 /*
@@ -1359,6 +1789,19 @@ DestroyShaderResourceView(D3D10DDI_HDEVICE hDevice,                           //
 
    Device *pDevice = CastDevice(hDevice);
    struct pipe_context *pipe = pDevice->pipe;
+
+   for (unsigned s = 0; s < MESA_SHADER_STAGES; ++s) {
+      for (unsigned i = 0; i < PIPE_MAX_SHADER_SAMPLER_VIEWS; ++i) {
+         if (pDevice->bound_srvs[s][i] == pSRView) {
+            pDevice->bound_srvs[s][i] = NULL;
+            pDevice->sampler_views[s][i] = NULL;
+         }
+      }
+   }
+   if (pSRView->owner) {
+      list_delinit(&pSRView->link);
+      pSRView->owner = NULL;
+   }
 
    pipe->sampler_view_release(pipe, pSRView->handle);
    pSRView->handle = NULL;

@@ -38,6 +38,7 @@
 
 #include "Debug.h"
 #include "Format.h"
+#include "util/format/u_format.h"
 
 
 /*
@@ -126,10 +127,33 @@ IaSetVertexBuffers(D3D10DDI_HDEVICE hDevice,                                    
    LOG_ENTRYPOINT();
 
    Device *pDevice = CastDevice(hDevice);
+   const bool user_buffers = pDevice->pipe->screen->caps.user_vertex_buffers;
    unsigned i;
 
+   if (StartBuffer > PIPE_MAX_ATTRIBS || NumBuffers > PIPE_MAX_ATTRIBS - StartBuffer) {
+      SetError(hDevice, E_INVALIDARG);
+      return;
+   }
+
+   /* D3D reads zeros from an unbound slot. Panfrost consumes only GPU
+    * resources because this frontend submits through CSO_NO_VBUF. */
+   if (!user_buffers && !pDevice->null_vertex_buffer) {
+      static const uint8_t zeros[4096] = {};
+      pDevice->null_vertex_buffer =
+         pipe_buffer_create_with_data(pDevice->pipe, PIPE_BIND_VERTEX_BUFFER,
+                                      PIPE_USAGE_IMMUTABLE, sizeof(zeros), zeros);
+      if (!pDevice->null_vertex_buffer) {
+         SetError(hDevice, E_OUTOFMEMORY);
+         return;
+      }
+   }
+
+   bool strides_changed = false;
+   bool vbs_changed = false;
+
    for (i = 0; i < NumBuffers; i++) {
-      struct pipe_vertex_buffer *vb = &pDevice->vertex_buffers[StartBuffer + i];
+      const unsigned slot = StartBuffer + i;
+      struct pipe_vertex_buffer *vb = &pDevice->vertex_buffers[slot];
       struct pipe_resource *resource = CastPipeResource(phBuffers[i]);
       Resource *res = CastResource(phBuffers[i]);
       struct pipe_stream_output_target *so_target =
@@ -144,41 +168,56 @@ IaSetVertexBuffers(D3D10DDI_HDEVICE hDevice,                                    
       }
 
       if (resource) {
-         pDevice->vertex_strides[StartBuffer + i] = pStrides[i];
-         vb->buffer_offset = pOffsets[i];
-         if (vb->is_user_buffer) {
-            vb->buffer.resource = NULL;
-            vb->is_user_buffer = false;
+         pDevice->vb_real_mask |= (1u << slot);
+         if (pDevice->vertex_strides[slot] != pStrides[i]) {
+            pDevice->vertex_strides[slot] = pStrides[i];
+            strides_changed = true;
          }
-         pipe_resource_reference(&vb->buffer.resource, resource);
-      }
-      else {
-         pDevice->vertex_strides[StartBuffer + i] = 0;
-         vb->buffer_offset = 0;
-         if (!vb->is_user_buffer) {
-            pipe_resource_reference(&vb->buffer.resource, NULL);
-            vb->is_user_buffer = true;
+         if (vb->is_user_buffer || vb->buffer.resource != resource ||
+             vb->buffer_offset != pOffsets[i]) {
+            vb->buffer_offset = pOffsets[i];
+            if (vb->is_user_buffer) {
+               vb->buffer.resource = NULL;
+               vb->is_user_buffer = false;
+            }
+            pipe_resource_reference(&vb->buffer.resource, resource);
+            vbs_changed = true;
          }
-         vb->buffer.user = dummy;
+      } else {
+         pDevice->vb_real_mask &= ~(1u << slot);
+         if (pDevice->vertex_strides[slot] != 0) {
+            pDevice->vertex_strides[slot] = 0;
+            strides_changed = true;
+         }
+         if (!user_buffers) {
+            if (vb->is_user_buffer || vb->buffer.resource != pDevice->null_vertex_buffer ||
+                vb->buffer_offset != 0) {
+               vb->buffer_offset = 0;
+               if (vb->is_user_buffer) {
+                  vb->buffer.resource = NULL;
+                  vb->is_user_buffer = false;
+               }
+               pipe_resource_reference(&vb->buffer.resource, pDevice->null_vertex_buffer);
+               vbs_changed = true;
+            }
+         } else {
+            if (!vb->is_user_buffer || vb->buffer.user != dummy || vb->buffer_offset != 0) {
+               vb->buffer_offset = 0;
+               if (!vb->is_user_buffer) {
+                  pipe_resource_reference(&vb->buffer.resource, NULL);
+                  vb->is_user_buffer = true;
+               }
+               vb->buffer.user = dummy;
+               vbs_changed = true;
+            }
+         }
       }
    }
 
-   for (i = 0; i < PIPE_MAX_ATTRIBS; ++i) {
-      struct pipe_vertex_buffer *vb = &pDevice->vertex_buffers[i];
-
-      /* XXX this is odd... */
-      if (!vb->is_user_buffer && !vb->buffer.resource) {
-         pDevice->vertex_strides[i] = 0;
-         vb->buffer_offset = 0;
-         vb->is_user_buffer = true;
-         vb->buffer.user = dummy;
-      }
-   }
-
-   /* Resubmit old and new vertex buffers.
-    */
-   pDevice->velems_changed = true;
-   pDevice->vbuffers_changed = true;
+   if (strides_changed)
+      pDevice->velems_changed = true;
+   if (vbs_changed)
+      pDevice->vbuffers_changed = true;
 }
 
 
@@ -274,15 +313,29 @@ CreateElementLayout(
 
    unsigned num_elements = pCreateElementLayout->NumElements;
    unsigned max_elements = 0;
+   unsigned next_offset[D3D10_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {0};
    for (unsigned i = 0; i < num_elements; i++) {
       const D3D10DDIARG_INPUT_ELEMENT_DESC* pVertexElement =
             &pCreateElementLayout->pVertexElements[i];
       struct pipe_vertex_element *ve =
             &pElementLayout->state.velems[pVertexElement->InputRegister];
 
-      ve->src_offset          = pVertexElement->AlignedByteOffset;
-      ve->vertex_buffer_index = pVertexElement->InputSlot;
-      ve->src_format          = FormatTranslate(pVertexElement->Format, false);
+      const unsigned slot = pVertexElement->InputSlot;
+      const enum pipe_format fmt = FormatTranslate(pVertexElement->Format, false);
+      const unsigned elem_bytes =
+            (fmt != PIPE_FORMAT_NONE) ? util_format_get_blocksize(fmt) : 0;
+      unsigned byte_offset = pVertexElement->AlignedByteOffset;
+      if (byte_offset == 0xFFFFFFFFu &&
+          slot < D3D10_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT) {
+         byte_offset = next_offset[slot];
+      }
+      if (slot < D3D10_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT) {
+         next_offset[slot] = byte_offset + elem_bytes;
+      }
+
+      ve->src_offset          = byte_offset;
+      ve->vertex_buffer_index = slot;
+      ve->src_format          = fmt;
 
       switch (pVertexElement->InputSlotClass) {
       case D3D10_DDI_INPUT_PER_VERTEX_DATA:
@@ -352,7 +405,10 @@ IaSetInputLayout(D3D10DDI_HDEVICE hDevice,               // IN
    LOG_ENTRYPOINT();
 
    Device *pDevice = CastDevice(hDevice);
-   pDevice->element_layout = CastElementLayout(hInputLayout);
-   pDevice->velems_changed = true;
+   ElementLayout *layout = CastElementLayout(hInputLayout);
+   if (pDevice->element_layout != layout) {
+      pDevice->element_layout = layout;
+      pDevice->velems_changed = true;
+   }
 
 }

@@ -37,6 +37,7 @@
 #include "Debug.h"
 
 
+
 /*
  * ----------------------------------------------------------------------
  *
@@ -115,7 +116,12 @@ CreateQuery(D3D10DDI_HDEVICE hDevice,                          // IN
    pQuery->Flags = pCreateQuery->MiscFlags;
 
    pQuery->pipe_type = TranslateQueryType(pCreateQuery->Query);
-   if (pQuery->pipe_type < PIPE_QUERY_TYPES) {
+   if (pCreateQuery->Query == D3D10DDI_QUERY_EVENT) {
+      /* Track event queries with a real Gallium fence instead of Panfrost's
+       * unimplemented PIPE_QUERY_GPU_FINISHED stub (which leaves result.b=0). */
+      pQuery->handle = NULL;
+      pQuery->fence = NULL;
+   } else if (pQuery->pipe_type < PIPE_QUERY_TYPES) {
       pQuery->handle = pipe->create_query(pipe, pQuery->pipe_type, 0);
    }
 }
@@ -140,6 +146,10 @@ DestroyQuery(D3D10DDI_HDEVICE hDevice, // IN
    struct pipe_context *pipe = CastPipeContext(hDevice);
    Query *pQuery = CastQuery(hQuery);
 
+   if (pQuery->fence) {
+      struct pipe_screen *screen = pipe->screen;
+      screen->fence_reference(screen, &pQuery->fence, NULL);
+   }
    if (pQuery->handle) {
       pipe->destroy_query(pipe, pQuery->handle);
    }
@@ -169,6 +179,7 @@ QueryBegin(D3D10DDI_HDEVICE hDevice,   // IN
 
    Query *pQuery = CastQuery(hQuery);
    struct pipe_query *state = CastPipeQuery(hQuery);
+   (void)pQuery; /* only read by assert(); MSVC's /we4189 trips on release builds */
 
    if (state) {
       assert(pQuery->pipe_type < PIPE_QUERY_TYPES);
@@ -203,7 +214,13 @@ QueryEnd(D3D10DDI_HDEVICE hDevice,  // IN
    pQuery->SeqNo = ++pDevice->LastEmittedQuerySeqNo;
    pQuery->GetDataCount = 0;
 
-   if (state) {
+   if (pQuery->Type == D3D10DDI_QUERY_EVENT) {
+      struct pipe_screen *screen = pipe->screen;
+      if (pQuery->fence) {
+         screen->fence_reference(screen, &pQuery->fence, NULL);
+      }
+      pipe->flush(pipe, &pQuery->fence, 0);
+   } else if (state) {
       pipe->end_query(pipe, state);
    }
 }
@@ -244,7 +261,26 @@ QueryGetData(D3D10DDI_HDEVICE hDevice,                      // IN
       return;
    }
 
-   bool wait = !!(Flags & D3D10_DDI_GET_DATA_DO_NOT_FLUSH);
+   if (pQuery->Type == D3D10DDI_QUERY_EVENT) {
+      if (pQuery->fence) {
+         struct pipe_screen *screen = pipe->screen;
+         const bool done = screen->fence_finish(screen, pipe, pQuery->fence, 0);
+         if (!done) {
+            SetError(hDevice, DXGI_DDI_ERR_WASSTILLDRAWING);
+            return;
+         }
+         screen->fence_reference(screen, &pQuery->fence, NULL);
+      }
+      if (pData && DataSize >= sizeof(BOOL)) {
+         *(BOOL *)pData = TRUE;
+      }
+      if ((pQuery->SeqNo - pDevice->LastFinishedQuerySeqNo) > 0) {
+         pDevice->LastFinishedQuerySeqNo = pQuery->SeqNo;
+      }
+      return;
+   }
+
+   bool wait = !(Flags & D3D10_DDI_GET_DATA_DO_NOT_FLUSH);
    union pipe_query_result result;
 
    memset(&result, 0, sizeof result);
@@ -278,7 +314,10 @@ QueryGetData(D3D10DDI_HDEVICE hDevice,                      // IN
          {
             D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT *pResult =
               (D3D10_DDI_QUERY_DATA_TIMESTAMP_DISJOINT *)pData;
-            pResult->Frequency = result.timestamp_disjoint.frequency;
+            /* Gallium PIPE_QUERY_TIMESTAMP returns nanoseconds (1 GHz).
+             * Report 1 GHz when hardware timestamps are active so delta/freq
+             * matches real elapsed seconds cleanly. */
+            pResult->Frequency = result.timestamp_disjoint.frequency ? 1000000000ULL : 0ULL;
             pResult->Disjoint = result.timestamp_disjoint.disjoint;
          }
          break;

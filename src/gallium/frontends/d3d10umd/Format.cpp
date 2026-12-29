@@ -37,7 +37,47 @@
 #include "State.h"
 
 #include "Debug.h"
+#include "util/format/u_format.h"
 
+
+bool
+FormatSupportsMsaaColor(struct pipe_screen *screen, enum pipe_format format,
+                        enum pipe_texture_target target)
+{
+   switch (util_format_linear(format)) {
+   case PIPE_FORMAT_R8G8B8A8_UNORM:
+   case PIPE_FORMAT_R8G8B8A8_UINT:
+   case PIPE_FORMAT_R8G8B8A8_SNORM:
+   case PIPE_FORMAT_R8G8B8A8_SINT:
+   case PIPE_FORMAT_B8G8R8A8_UNORM:
+   case PIPE_FORMAT_B8G8R8X8_UNORM:
+      return screen->caps.texture_multisample &&
+             screen->is_format_supported(screen, format, target, 4, 4,
+                                         PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW) &&
+             screen->is_format_supported(screen, format, target, 1, 1,
+                                         PIPE_BIND_RENDER_TARGET);
+   default:
+      return false;
+   }
+}
+
+bool
+FormatMatchesColorResolve(DXGI_FORMAT resource, DXGI_FORMAT resolve)
+{
+   switch (resolve) {
+   case DXGI_FORMAT_R8G8B8A8_UNORM:
+   case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+      return resource == resolve || resource == DXGI_FORMAT_R8G8B8A8_TYPELESS;
+   case DXGI_FORMAT_B8G8R8A8_UNORM:
+   case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+      return resource == resolve || resource == DXGI_FORMAT_B8G8R8A8_TYPELESS;
+   case DXGI_FORMAT_B8G8R8X8_UNORM:
+   case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+      return resource == resolve || resource == DXGI_FORMAT_B8G8R8X8_TYPELESS;
+   default:
+      return false;
+   }
+}
 
 /* XXX: for a time llvmpipe didn't support SRGB */
 #define HAVE_SRGB 1
@@ -176,13 +216,13 @@ FormatTranslate(DXGI_FORMAT Format, BOOL depth)
    case DXGI_FORMAT_R8_TYPELESS:
       return PIPE_FORMAT_R8_UNORM;
    case DXGI_FORMAT_R32G32B32A32_TYPELESS:
-      return PIPE_FORMAT_R32G32B32A32_UNORM;
+      return PIPE_FORMAT_R32G32B32A32_FLOAT;
    case DXGI_FORMAT_R32G32B32_TYPELESS:
-      return PIPE_FORMAT_R32G32B32_UNORM;
+      return PIPE_FORMAT_R32G32B32_FLOAT;
    case DXGI_FORMAT_R16G16B16A16_TYPELESS:
       return PIPE_FORMAT_R16G16B16A16_UNORM;
    case DXGI_FORMAT_R32G32_TYPELESS:
-      return PIPE_FORMAT_R32G32_UNORM;
+      return PIPE_FORMAT_R32G32_FLOAT;
    case DXGI_FORMAT_R8G8_TYPELESS:
       return PIPE_FORMAT_R8G8_UNORM;
    case DXGI_FORMAT_R16_TYPELESS:

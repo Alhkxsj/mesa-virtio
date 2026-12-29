@@ -84,8 +84,30 @@ SetViewports(D3D10DDI_HDEVICE hDevice,                                        //
       memset(states + NumViewports, 0,
              sizeof(struct pipe_viewport_state) * ClearViewports);
    }
-   pipe->set_viewport_states(pipe, 0, NumViewports + ClearViewports,
-                             states);
+   /* D3D10 always has 16 viewport slots and clears the ones it does not
+    * set, so the runtime asks for all 16 even when one is in use. A driver
+    * with a single viewport (Panfrost asserts num_viewports == 1) gets
+    * only as many as it has. */
+   UINT count = NumViewports + ClearViewports;
+   UINT max = pipe->screen->caps.max_viewports;
+   if (max == 0)
+      max = 1;
+   if (count > max)
+      count = max;
+   if (count) {
+      Device *pDevice = CastDevice(hDevice);
+      if (count == 1 && pDevice->bound_viewport_valid &&
+          memcmp(&pDevice->bound_viewport, &states[0], sizeof(states[0])) == 0) {
+         return;
+      }
+      pipe->set_viewport_states(pipe, 0, count, states);
+      if (count == 1) {
+         pDevice->bound_viewport = states[0];
+         pDevice->bound_viewport_valid = true;
+      } else {
+         pDevice->bound_viewport_valid = false;
+      }
+   }
 }
 
 
@@ -127,8 +149,29 @@ SetScissorRects(D3D10DDI_HDEVICE hDevice,                            // IN
       memset(states + NumScissorRects, 0,
              sizeof(struct pipe_scissor_state) * ClearScissorRects);
    }
-   pipe->set_scissor_states(pipe, 0, NumScissorRects + ClearScissorRects,
-                            states);
+   {
+      /* Same as the viewports: 16 slots in D3D10, one in Panfrost. */
+      UINT count = NumScissorRects + ClearScissorRects;
+      UINT max = pipe->screen->caps.max_viewports;
+      if (max == 0)
+         max = 1;
+      if (count > max)
+         count = max;
+      if (count) {
+         Device *pDevice = CastDevice(hDevice);
+         if (count == 1 && pDevice->bound_scissor_valid &&
+             memcmp(&pDevice->bound_scissor, &states[0], sizeof(states[0])) == 0) {
+            return;
+         }
+         pipe->set_scissor_states(pipe, 0, count, states);
+         if (count == 1) {
+            pDevice->bound_scissor = states[0];
+            pDevice->bound_scissor_valid = true;
+         } else {
+            pDevice->bound_scissor_valid = false;
+         }
+      }
+   }
 }
 
 
@@ -216,11 +259,11 @@ CreateRasterizerState(
    state.fill_front = translate_fill_mode(pRasterizerDesc->FillMode);
    state.fill_back = state.fill_front;
    state.scissor = (pRasterizerDesc->ScissorEnable ? 1 : 0);
-   state.line_smooth = (pRasterizerDesc->AntialiasedLineEnable ? 1 : 0);
+   state.multisample = pRasterizerDesc->MultisampleEnable != FALSE;
+   state.line_smooth = !state.multisample && pRasterizerDesc->AntialiasedLineEnable;
    state.offset_units = (float)pRasterizerDesc->DepthBias;
    state.offset_scale = pRasterizerDesc->SlopeScaledDepthBias;
    state.offset_clamp = pRasterizerDesc->DepthBiasClamp;
-   state.multisample = /* pRasterizerDesc->MultisampleEnable */ 0;
    state.half_pixel_center = 1;
    state.bottom_edge_rule = 0;
    state.clip_halfz = 1;
@@ -233,7 +276,7 @@ CreateRasterizerState(
    state.point_line_tri_clip = 1;
 
    state.line_width = 1.0f;
-   state.line_rectangular = 0;
+   state.line_rectangular = state.multisample;
 
    pRasterizerState->handle = pipe->create_rasterizer_state(pipe, &state);
 }
@@ -257,9 +300,15 @@ DestroyRasterizerState(D3D10DDI_HDEVICE hDevice,                     // IN
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
+   Device *pDevice = CastDevice(hDevice);
+   struct pipe_context *pipe = pDevice->pipe;
    RasterizerState *pRasterizerState = CastRasterizerState(hRasterizerState);
 
+   if (pDevice->bound_rasterizer_valid &&
+       pDevice->bound_rasterizer == pRasterizerState->handle) {
+      pDevice->bound_rasterizer = NULL;
+      pDevice->bound_rasterizer_valid = false;
+   }
    pipe->delete_rasterizer_state(pipe, pRasterizerState->handle);
 }
 
@@ -280,8 +329,13 @@ SetRasterizerState(D3D10DDI_HDEVICE hDevice,                   // IN
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
+   Device *pDevice = CastDevice(hDevice);
+   struct pipe_context *pipe = pDevice->pipe;
    void *state = CastPipeRasterizerState(hRasterizerState);
 
-   pipe->bind_rasterizer_state(pipe, state);
+   if (!pDevice->bound_rasterizer_valid || pDevice->bound_rasterizer != state) {
+      pipe->bind_rasterizer_state(pipe, state);
+      pDevice->bound_rasterizer = state;
+      pDevice->bound_rasterizer_valid = true;
+   }
 }

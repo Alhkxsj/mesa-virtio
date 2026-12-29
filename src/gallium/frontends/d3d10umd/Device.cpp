@@ -48,11 +48,14 @@
 #include "util/u_framebuffer.h"
 
 
+
 static void APIENTRY DestroyDevice(D3D10DDI_HDEVICE hDevice);
 static void APIENTRY RelocateDeviceFuncs(D3D10DDI_HDEVICE hDevice,
                                 __in struct D3D10DDI_DEVICEFUNCS *pDeviceFunctions);
 static void APIENTRY RelocateDeviceFuncs1(D3D10DDI_HDEVICE hDevice,
                                 __in struct D3D10_1DDI_DEVICEFUNCS *pDeviceFunctions);
+static void APIENTRY RelocateDeviceFuncs11(D3D10DDI_HDEVICE hDevice,
+                                __in struct D3D11DDI_DEVICEFUNCS *pDeviceFunctions);
 static void APIENTRY Flush(D3D10DDI_HDEVICE hDevice);
 static void APIENTRY CheckFormatSupport(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format,
                                __out UINT *pFormatCaps);
@@ -118,6 +121,10 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
    case D3D10_1_x_DDI_INTERFACE_VERSION:
    case D3D10_1_7_DDI_INTERFACE_VERSION:
 #endif
+#if SUPPORT_D3D11
+   case D3D11_0_DDI_INTERFACE_VERSION:
+   case D3D11_0_7_DDI_INTERFACE_VERSION:
+#endif
       break;
    default:
       DebugPrintf("%s: unsupported interface version 0x%08x\n",
@@ -132,14 +139,36 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
 
    struct pipe_screen *screen = pAdapter->screen;
    struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
-   if (!pipe)
+   if (!pipe) {
+      fputs("VKB_D3D_DEVICE_INIT Gallium context creation failed\n", stderr);
       return E_OUTOFMEMORY;
-   pDevice->runtimeAdapter = pAdapter->runtime;
+   }
    pDevice->pipe = pipe;
    pDevice->cso = cso_create_context(pipe, CSO_NO_VBUF);
+   if (!pDevice->cso) {
+      fputs("VKB_D3D_DEVICE_INIT CSO creation failed\n", stderr);
+      pipe->destroy(pipe);
+      pDevice->pipe = NULL;
+      return E_OUTOFMEMORY;
+   }
 
    pDevice->empty_vs = CreateEmptyShader(pDevice, MESA_SHADER_VERTEX);
    pDevice->empty_fs = CreateEmptyShader(pDevice, MESA_SHADER_FRAGMENT);
+   if (!pDevice->empty_vs || !pDevice->empty_fs) {
+      fprintf(stderr, "VKB_D3D_DEVICE_INIT default shader creation failed vs=%u fs=%u\n",
+              pDevice->empty_vs != NULL, pDevice->empty_fs != NULL);
+      if (pDevice->empty_fs)
+         DeleteEmptyShader(pDevice, MESA_SHADER_FRAGMENT, pDevice->empty_fs);
+      if (pDevice->empty_vs)
+         DeleteEmptyShader(pDevice, MESA_SHADER_VERTEX, pDevice->empty_vs);
+      cso_unbind_context(pDevice->cso);
+      cso_destroy_context(pDevice->cso);
+      pipe->destroy(pipe);
+      pDevice->pipe = NULL;
+      pDevice->cso = NULL;
+      pDevice->empty_vs = pDevice->empty_fs = NULL;
+      return E_OUTOFMEMORY;
+   }
 
    pipe->bind_vs_state(pipe, pDevice->empty_vs);
    pipe->bind_fs_state(pipe, pDevice->empty_fs);
@@ -149,11 +178,13 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
 
    pDevice->hRTCoreLayer = pCreateData->hRTCoreLayer;
    pDevice->hDevice = (HANDLE)pCreateData->hRTDevice.handle;
+   pDevice->runtimeAdapter = pAdapter->runtime;
    pDevice->KTCallbacks = *pCreateData->pKTCallbacks;
    pDevice->UMCallbacks = *pCreateData->pUMCallbacks;
    pDevice->pDXGIBaseCallbacks = pCreateData->DXGIBaseDDI.pDXGIBaseCallbacks;
 
    pDevice->draw_so_target = NULL;
+   pDevice->velems_changed = true;
 
    if (0) {
       DebugPrintf("pDevice = %p\n", pDevice);
@@ -162,8 +193,152 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
    st_debug_parse();
 
    /*
-    * Fill in the D3D10 DDI functions
+    * Fill in the D3D10 / D3D10.1 / D3D11 DDI functions
     */
+#if SUPPORT_D3D11
+   if (pCreateData->Interface == D3D11_0_DDI_INTERFACE_VERSION ||
+       pCreateData->Interface == D3D11_0_7_DDI_INTERFACE_VERSION) {
+      D3D11DDI_DEVICEFUNCS *p11 = pCreateData->p11DeviceFuncs;
+      p11->pfnDefaultConstantBufferUpdateSubresourceUP = ResourceUpdateSubResourceUP;
+      p11->pfnVsSetConstantBuffers = VsSetConstantBuffers;
+      p11->pfnPsSetShaderResources = PsSetShaderResources;
+      p11->pfnPsSetShader = PsSetShader;
+      p11->pfnPsSetSamplers = PsSetSamplers;
+      p11->pfnVsSetShader = VsSetShader;
+      p11->pfnDrawIndexed = DrawIndexed;
+      p11->pfnDraw = Draw;
+      p11->pfnDynamicIABufferMapNoOverwrite = ResourceMap;
+      p11->pfnDynamicIABufferUnmap = ResourceUnmap;
+      p11->pfnDynamicConstantBufferMapDiscard = ResourceMap;
+      p11->pfnDynamicIABufferMapDiscard = ResourceMap;
+      p11->pfnDynamicConstantBufferUnmap = ResourceUnmap;
+      p11->pfnPsSetConstantBuffers = PsSetConstantBuffers;
+      p11->pfnIaSetInputLayout = IaSetInputLayout;
+      p11->pfnIaSetVertexBuffers = IaSetVertexBuffers;
+      p11->pfnIaSetIndexBuffer = IaSetIndexBuffer;
+      p11->pfnDrawIndexedInstanced = DrawIndexedInstanced;
+      p11->pfnDrawInstanced = DrawInstanced;
+      p11->pfnDynamicResourceMapDiscard = ResourceMap;
+      p11->pfnDynamicResourceUnmap = ResourceUnmap;
+      p11->pfnGsSetConstantBuffers = GsSetConstantBuffers;
+      p11->pfnGsSetShader = GsSetShader;
+      p11->pfnIaSetTopology = IaSetTopology;
+      p11->pfnStagingResourceMap = ResourceMap;
+      p11->pfnStagingResourceUnmap = ResourceUnmap;
+      p11->pfnVsSetShaderResources = VsSetShaderResources;
+      p11->pfnVsSetSamplers = VsSetSamplers;
+      p11->pfnGsSetShaderResources = GsSetShaderResources;
+      p11->pfnGsSetSamplers = GsSetSamplers;
+      p11->pfnSetRenderTargets = SetRenderTargets11;
+      p11->pfnShaderResourceViewReadAfterWriteHazard = ShaderResourceViewReadAfterWriteHazard;
+      p11->pfnResourceReadAfterWriteHazard = ResourceReadAfterWriteHazard;
+      p11->pfnSetBlendState = SetBlendState;
+      p11->pfnSetDepthStencilState = SetDepthStencilState;
+      p11->pfnSetRasterizerState = SetRasterizerState;
+      p11->pfnQueryEnd = QueryEnd;
+      p11->pfnQueryBegin = QueryBegin;
+      p11->pfnResourceCopyRegion = ResourceCopyRegion;
+      p11->pfnResourceUpdateSubresourceUP = ResourceUpdateSubResourceUP;
+      p11->pfnSoSetTargets = SoSetTargets;
+      p11->pfnDrawAuto = DrawAuto;
+      p11->pfnSetViewports = SetViewports;
+      p11->pfnSetScissorRects = SetScissorRects;
+      p11->pfnClearRenderTargetView = ClearRenderTargetView;
+      p11->pfnClearDepthStencilView = ClearDepthStencilView;
+      p11->pfnSetPredication = SetPredication;
+      p11->pfnQueryGetData = QueryGetData;
+      p11->pfnFlush = Flush;
+      p11->pfnGenMips = GenMips;
+      p11->pfnResourceCopy = ResourceCopy;
+      p11->pfnResourceResolveSubresource = ResourceResolveSubResource;
+      p11->pfnResourceMap = ResourceMap;
+      p11->pfnResourceUnmap = ResourceUnmap;
+      p11->pfnResourceIsStagingBusy = ResourceIsStagingBusy;
+      p11->pfnRelocateDeviceFuncs = RelocateDeviceFuncs11;
+      p11->pfnCalcPrivateResourceSize = CalcPrivateResourceSize11;
+      p11->pfnCalcPrivateOpenedResourceSize = CalcPrivateOpenedResourceSize;
+      p11->pfnCreateResource = CreateResource11;
+      p11->pfnOpenResource = OpenResource;
+      p11->pfnDestroyResource = DestroyResource;
+      p11->pfnCalcPrivateShaderResourceViewSize = CalcPrivateShaderResourceViewSize11;
+      p11->pfnCreateShaderResourceView = CreateShaderResourceView11;
+      p11->pfnDestroyShaderResourceView = DestroyShaderResourceView;
+      p11->pfnCalcPrivateRenderTargetViewSize = CalcPrivateRenderTargetViewSize;
+      p11->pfnCreateRenderTargetView = CreateRenderTargetView;
+      p11->pfnDestroyRenderTargetView = DestroyRenderTargetView;
+      p11->pfnCalcPrivateDepthStencilViewSize = CalcPrivateDepthStencilViewSize11;
+      p11->pfnCreateDepthStencilView = CreateDepthStencilView11;
+      p11->pfnDestroyDepthStencilView = DestroyDepthStencilView;
+      p11->pfnCalcPrivateElementLayoutSize = CalcPrivateElementLayoutSize;
+      p11->pfnCreateElementLayout = CreateElementLayout;
+      p11->pfnDestroyElementLayout = DestroyElementLayout;
+      p11->pfnCalcPrivateBlendStateSize = CalcPrivateBlendStateSize1;
+      p11->pfnCreateBlendState = CreateBlendState1;
+      p11->pfnDestroyBlendState = DestroyBlendState;
+      p11->pfnCalcPrivateDepthStencilStateSize = CalcPrivateDepthStencilStateSize;
+      p11->pfnCreateDepthStencilState = CreateDepthStencilState;
+      p11->pfnDestroyDepthStencilState = DestroyDepthStencilState;
+      p11->pfnCalcPrivateRasterizerStateSize = CalcPrivateRasterizerStateSize;
+      p11->pfnCreateRasterizerState = CreateRasterizerState;
+      p11->pfnDestroyRasterizerState = DestroyRasterizerState;
+      p11->pfnCalcPrivateShaderSize = CalcPrivateShaderSize;
+      p11->pfnCreateVertexShader = CreateVertexShader;
+      p11->pfnCreateGeometryShader = CreateGeometryShader;
+      p11->pfnCreatePixelShader = CreatePixelShader;
+      p11->pfnCalcPrivateGeometryShaderWithStreamOutput = CalcPrivateGeometryShaderWithStreamOutput11;
+      p11->pfnCreateGeometryShaderWithStreamOutput = CreateGeometryShaderWithStreamOutput11;
+      p11->pfnDestroyShader = DestroyShader;
+      p11->pfnCalcPrivateSamplerSize = CalcPrivateSamplerSize;
+      p11->pfnCreateSampler = CreateSampler;
+      p11->pfnDestroySampler = DestroySampler;
+      p11->pfnCalcPrivateQuerySize = CalcPrivateQuerySize;
+      p11->pfnCreateQuery = CreateQuery;
+      p11->pfnDestroyQuery = DestroyQuery;
+      p11->pfnCheckFormatSupport = CheckFormatSupport;
+      p11->pfnCheckMultisampleQualityLevels = CheckMultisampleQualityLevels;
+      p11->pfnCheckCounterInfo = CheckCounterInfo;
+      p11->pfnCheckCounter = CheckCounter;
+      p11->pfnDestroyDevice = DestroyDevice;
+      p11->pfnSetTextFilterSize = SetTextFilterSize;
+      p11->pfnResourceConvert = ResourceCopy;
+      p11->pfnResourceConvertRegion = ResourceCopyRegion;
+      p11->pfnDrawIndexedInstancedIndirect = DrawIndexedInstancedIndirect11;
+      p11->pfnDrawInstancedIndirect = DrawInstancedIndirect11;
+      p11->pfnHsSetShaderResources = StubSetShaderResources;
+      p11->pfnHsSetShader = StubSetShader;
+      p11->pfnHsSetSamplers = StubSetSamplers;
+      p11->pfnHsSetConstantBuffers = StubSetConstantBuffers;
+      p11->pfnDsSetShaderResources = StubSetShaderResources;
+      p11->pfnDsSetShader = StubSetShader;
+      p11->pfnDsSetSamplers = StubSetSamplers;
+      p11->pfnDsSetConstantBuffers = StubSetConstantBuffers;
+      p11->pfnCreateHullShader = CreateHullShader11;
+      p11->pfnCreateDomainShader = CreateDomainShader11;
+      p11->pfnCalcPrivateTessellationShaderSize = CalcPrivateTessellationShaderSize11;
+      p11->pfnPsSetShaderWithIfaces = PsSetShaderWithIfaces;
+      p11->pfnVsSetShaderWithIfaces = VsSetShaderWithIfaces;
+      p11->pfnGsSetShaderWithIfaces = GsSetShaderWithIfaces;
+      p11->pfnHsSetShaderWithIfaces = StubSetShaderWithIfaces;
+      p11->pfnDsSetShaderWithIfaces = StubSetShaderWithIfaces;
+      p11->pfnCsSetShaderWithIfaces = StubSetShaderWithIfaces;
+      p11->pfnCreateComputeShader = CreateComputeShader11;
+      p11->pfnCsSetShader = StubSetShader;
+      p11->pfnCsSetShaderResources = StubSetShaderResources;
+      p11->pfnCsSetSamplers = StubSetSamplers;
+      p11->pfnCsSetConstantBuffers = StubSetConstantBuffers;
+      p11->pfnCalcPrivateUnorderedAccessViewSize = CalcPrivateUnorderedAccessViewSize11;
+      p11->pfnCreateUnorderedAccessView = CreateUnorderedAccessView11;
+      p11->pfnDestroyUnorderedAccessView = DestroyUnorderedAccessView11;
+      p11->pfnClearUnorderedAccessViewUint = ClearUnorderedAccessViewUint11;
+      p11->pfnClearUnorderedAccessViewFloat = ClearUnorderedAccessViewFloat11;
+      p11->pfnCsSetUnorderedAccessViews = CsSetUnorderedAccessViews11;
+      p11->pfnDispatch = Dispatch11;
+      p11->pfnDispatchIndirect = DispatchIndirect11;
+      p11->pfnSetResourceMinLOD = SetResourceMinLOD11;
+      p11->pfnCopyStructureCount = CopyStructureCount11;
+   } else
+#endif
+   {
    D3D10DDI_DEVICEFUNCS *pDeviceFuncs = pCreateData->pDeviceFuncs;
    pDeviceFuncs->pfnDefaultConstantBufferUpdateSubresourceUP = ResourceUpdateSubResourceUP;
    pDeviceFuncs->pfnVsSetConstantBuffers = VsSetConstantBuffers;
@@ -278,6 +453,7 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
       p10_1DeviceFuncs->pfnResourceConvert = ResourceCopy;
       p10_1DeviceFuncs->pfnResourceConvertRegion = ResourceCopyRegion;
    }
+   }
 
    /*
     * Fill in DXGI DDI functions
@@ -296,20 +472,12 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
       _RotateResourceIdentities;
    pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions->pfnBlt =
       _Blt;
+   if (IS_DXGI1_1_BASE_FUNCTIONS(pCreateData->Interface, pCreateData->Version))
+      pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions2->pfnResolveSharedResource =
+         _ResolveSharedResource;
 
    return S_OK;
 }
-
-
-/*
- * ----------------------------------------------------------------------
- *
- * DestroyDevice --
- *
- *    The DestroyDevice function destroys a graphics context.
- *
- * ----------------------------------------------------------------------
- */
 
 void APIENTRY
 DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
@@ -322,11 +490,6 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
    struct pipe_context *pipe = pDevice->pipe;
 
    pipe->flush(pipe, NULL, 0);
-   if (pDevice->presentContext) {
-      D3DDDICB_DESTROYCONTEXT args = {};
-      args.hContext = pDevice->presentContext;
-      pDevice->KTCallbacks.pfnDestroyContextCb(pDevice->hDevice, &args);
-   }
 
    for (i = 0; i < PIPE_MAX_SO_BUFFERS; ++i) {
       pipe_so_target_reference(&pDevice->so_targets[i], NULL);
@@ -337,6 +500,13 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
 
    pipe->bind_fs_state(pipe, NULL);
    pipe->bind_vs_state(pipe, NULL);
+   if (pDevice->so_vs_handle) {
+      pipe->delete_vs_state(pipe, pDevice->so_vs_handle);
+      pDevice->so_vs_handle = NULL;
+      pDevice->so_vs_key = NULL;
+      pDevice->so_gs_key = NULL;
+   }
+   cso_unbind_context(pDevice->cso);
    cso_destroy_context(pDevice->cso);
 
    DeleteEmptyShader(pDevice, MESA_SHADER_FRAGMENT, pDevice->empty_fs);
@@ -351,9 +521,9 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
    }
 
    pipe_resource_reference(&pDevice->index_buffer, NULL);
+   pipe_resource_reference(&pDevice->null_vertex_buffer, NULL);
 
-   static struct pipe_sampler_view * sampler_views[PIPE_MAX_SHADER_SAMPLER_VIEWS];
-   memset(sampler_views, 0, sizeof sampler_views);
+   struct pipe_sampler_view *sampler_views[PIPE_MAX_SHADER_SAMPLER_VIEWS] = {};
    pipe->set_sampler_views(pipe, MESA_SHADER_FRAGMENT, 0,
                            PIPE_MAX_SHADER_SAMPLER_VIEWS, 0, sampler_views);
    pipe->set_sampler_views(pipe, MESA_SHADER_VERTEX, 0,
@@ -362,6 +532,11 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
                            PIPE_MAX_SHADER_SAMPLER_VIEWS, 0, sampler_views);
 
    pipe->destroy(pipe);
+   if (pDevice->presentContext) {
+      D3DDDICB_DESTROYCONTEXT args = {};
+      args.hContext = pDevice->presentContext;
+      pDevice->KTCallbacks.pfnDestroyContextCb(pDevice->hDevice, &args);
+   }
 }
 
 
@@ -411,6 +586,16 @@ RelocateDeviceFuncs1(D3D10DDI_HDEVICE hDevice,                           // IN
 }
 
 
+void APIENTRY
+RelocateDeviceFuncs11(D3D10DDI_HDEVICE hDevice,                           // IN
+                     __in struct D3D11DDI_DEVICEFUNCS *pDeviceFunctions)  // IN
+{
+   (void)hDevice;
+   (void)pDeviceFunctions;
+   LOG_ENTRYPOINT();
+}
+
+
 /*
  * ----------------------------------------------------------------------
  *
@@ -427,8 +612,7 @@ Flush(D3D10DDI_HDEVICE hDevice)  // IN
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
-
+   auto pipe = CastPipeContext(hDevice);
    pipe->flush(pipe, NULL, 0);
 }
 
@@ -458,6 +642,9 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
 
    enum pipe_format format = FormatTranslate(Format, false);
    if (format == PIPE_FORMAT_NONE) {
+      format = FormatTranslate(Format, true);
+   }
+   if (format == PIPE_FORMAT_NONE) {
       *pFormatCaps = D3D10_DDI_FORMAT_SUPPORT_NOT_SUPPORTED;
       return;
    }
@@ -474,25 +661,34 @@ CheckFormatSupport(D3D10DDI_HDEVICE hDevice, // IN
                                    PIPE_BIND_RENDER_TARGET)) {
       *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_RENDERTARGET;
       *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_BLENDABLE;
-
-#if SUPPORT_MSAA
-      if (screen->is_format_supported(screen, format, PIPE_TEXTURE_2D, 4, 4,
-                                      PIPE_BIND_RENDER_TARGET)) {
-         *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET;
-      }
-#endif
    }
 
-   if (screen->is_format_supported(screen, format, PIPE_TEXTURE_2D, 0, 0,
-                                   PIPE_BIND_SAMPLER_VIEW)) {
+   const bool canSample = screen->is_format_supported(screen, format, PIPE_TEXTURE_2D, 0, 0,
+                                                      PIPE_BIND_SAMPLER_VIEW);
+   if (canSample) {
       *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_SHADER_SAMPLE;
-
-#if SUPPORT_MSAA
-      if (screen->is_format_supported(screen, format, PIPE_TEXTURE_2D, 4, 4,
-                                      PIPE_BIND_RENDER_TARGET)) {
+      *pFormatCaps |= 0x00004000u; /* D3D11_1DDI_FORMAT_SUPPORT_SHADER_GATHER */
+   }
+   if (FormatSupportsMsaaColor(screen, format, PIPE_TEXTURE_2D)) {
+      *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET;
+      if (canSample)
          *pFormatCaps |= D3D10_DDI_FORMAT_SUPPORT_MULTISAMPLE_LOAD;
-      }
-#endif
+   }
+   if (screen->is_format_supported(screen, format, PIPE_BUFFER, 0, 0,
+                                   PIPE_BIND_VERTEX_BUFFER)) {
+      *pFormatCaps |= 0x00000100u; /* D3D11_1DDI_FORMAT_SUPPORT_VERTEX_BUFFER */
+   }
+   if (screen->is_format_supported(screen, format, PIPE_BUFFER, 0, 0,
+                                   PIPE_BIND_SAMPLER_VIEW)) {
+      *pFormatCaps |= 0x00000400u; /* D3D11_1DDI_FORMAT_SUPPORT_BUFFER */
+   }
+   if (Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+       Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+       Format == DXGI_FORMAT_B8G8R8X8_UNORM ||
+       Format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB ||
+       Format == DXGI_FORMAT_R8G8B8A8_UNORM ||
+       Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) {
+      *pFormatCaps |= 0x00200000u; /* D3D11_1DDI_FORMAT_SUPPORT_DISPLAY */
    }
 }
 
@@ -517,8 +713,21 @@ CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,        // IN
 {
    //LOG_ENTRYPOINT();
 
-   /* XXX: Disable MSAA */
+   if (!pNumQualityLevels) {
+      SetError(hDevice, E_INVALIDARG);
+      return;
+   }
+   if (SampleCount == 1) {
+      *pNumQualityLevels = 1;
+      return;
+   }
    *pNumQualityLevels = 0;
+   if (SampleCount != 4)
+      return;
+   struct pipe_screen *screen = CastPipeContext(hDevice)->screen;
+   const enum pipe_format format = FormatTranslate(Format, false);
+   if (format != PIPE_FORMAT_NONE && FormatSupportsMsaaColor(screen, format, PIPE_TEXTURE_2D))
+      *pNumQualityLevels = 1;
 }
 
 

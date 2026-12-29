@@ -38,6 +38,13 @@
 enum pipe_format
 FormatTranslate(DXGI_FORMAT Format, BOOL depth);
 
+bool
+FormatSupportsMsaaColor(struct pipe_screen *screen, enum pipe_format format,
+                        enum pipe_texture_target target);
+
+bool
+FormatMatchesColorResolve(DXGI_FORMAT resource, DXGI_FORMAT resolve);
+
 const char *
 FormatToName(DXGI_FORMAT Format);
 

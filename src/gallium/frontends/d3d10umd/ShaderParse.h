@@ -133,6 +133,7 @@ struct Shader_opcode {
       unsigned dcl_num_temps;
       struct dx10_indexable_temp dcl_indexable_temp;
       unsigned index_range_count;
+      unsigned dcl_resource_stride;
       struct dx10_global_flags global_flags;
    } specific;
    D3D10_SB_NAME dcl_siv_name;

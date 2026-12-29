@@ -24,6 +24,7 @@
 
 #include "util/blob.h"
 #include "util/u_debug.h"
+#include "util/log.h"
 #include "util/disk_cache.h"
 #include "util/u_memory.h"
 #include "util/perf/cpu_trace.h"
@@ -69,6 +70,12 @@ struct ttn_compile {
 
    unsigned num_samp_types;
    nir_alu_type *samp_types;
+   /* TGSI_TEXTURE_* of each declared sampler view, for the SAMPLE opcodes,
+    * which do not carry a target themselves. */
+   unsigned *sview_targets;
+   /* Sampler-only variables for the SAMPLE opcodes, where the sampler and
+    * the sampler view are separate registers. */
+   nir_variable *bare_samplers[PIPE_MAX_SAMPLERS][2];
 
    nir_def *addr_reg;
 
@@ -264,6 +271,7 @@ ttn_emit_declaration(struct ttn_compile *c)
 
       for (i = 0; i < array_size; i++) {
          c->samp_types[decl->Range.First + i] = type;
+         c->sview_targets[decl->Range.First + i] = sview->Resource;
       }
    } else {
       bool is_array = (array_size > 1);
@@ -337,6 +345,17 @@ ttn_emit_declaration(struct ttn_compile *c)
             } else {
                assert(!decl->Declaration.Semantic);
                var->data.location = VERT_ATTRIB_GENERIC0 + idx;
+               /* TGSI does not say whether a vertex input is a float or an
+                * integer; the vertex element bound at draw time does. A
+                * float type here makes a driver that converts on load (the
+                * Bifrost LD_ATTR register format) turn the integers of an
+                * SINT or UINT element into floats, and the shader then
+                * reads those bits as integers: Direct2D's vertex shaders
+                * index a constant buffer with such an input and found
+                * nothing past entry 0. An integer type has the driver load
+                * the 32 bits as the element's own format gives them. */
+               if (c->scan->processor == MESA_SHADER_VERTEX)
+                  var->type = glsl_uvec4_type();
             }
             var->data.index = 0;
             var->data.interpolation =
@@ -561,8 +580,24 @@ ttn_src_for_file_and_index(struct ttn_compile *c, unsigned file, unsigned index,
                ttn_array_deref(c, var, offset, indirect));
 
          src = nir_src_for_ssa(load);
+      } else if (indirect) {
+         /* An indirect read of temporaries that were not declared as an
+          * array. The d3d10umd frontend lays Direct3D's indexable temps out
+          * as a run of ordinary temporaries and addresses them this way.
+          * Each temporary is its own register here, so pick the one meant
+          * with a chain of selects over those from the base upwards. */
+         nir_def *offset = ttn_src_for_indirect(c, indirect);
+         nir_def *value = nir_load_reg(b, c->temp_regs[index].reg);
+         unsigned last = c->scan->file_max[TGSI_FILE_TEMPORARY];
+
+         for (unsigned i = index + 1; i <= last; i++) {
+            if (!c->temp_regs[i].reg)
+               continue;
+            value = nir_bcsel(b, nir_ieq_imm(b, offset, i - index),
+                              nir_load_reg(b, c->temp_regs[i].reg), value);
+         }
+         src = nir_src_for_ssa(value);
       } else {
-         assert(!indirect);
          src = nir_src_for_ssa(nir_load_reg(b, c->temp_regs[index].reg));
       }
       assert(!dim);
@@ -587,7 +622,13 @@ ttn_src_for_file_and_index(struct ttn_compile *c, unsigned file, unsigned index,
 
       switch (c->scan->system_value_semantic_name[index]) {
       case TGSI_SEMANTIC_VERTEXID_NOBASE:
-         load = nir_load_vertex_id_zero_base(b);
+         /* The vertex id without the base vertex, which is what Direct3D's
+          * SV_VertexID is. Written as the difference of two values every
+          * driver has, because not every NIR backend takes
+          * load_vertex_id_zero_base (Panfrost's Bifrost compiler stops on
+          * it). For a non-indexed draw that does not start at vertex 0 this
+          * is the id counted from 0, not from the start. */
+         load = nir_isub(b, nir_load_vertex_id(b), nir_load_base_vertex(b));
          break;
       case TGSI_SEMANTIC_VERTEXID:
          load = nir_load_vertex_id(b);
@@ -646,7 +687,11 @@ ttn_src_for_file_and_index(struct ttn_compile *c, unsigned file, unsigned index,
          return nir_src_for_ssa(ttn_emulate_tgsi_front_face(c));
       } else if (c->scan->processor == MESA_SHADER_FRAGMENT &&
           c->scan->input_semantic_name[index] == TGSI_SEMANTIC_POSITION) {
-         assert(!c->cap_position_is_sysval && c->input_var_position);
+         /* A fragment position declared as a TGSI input is given a system
+          * value variable above when the driver wants one, and loading that
+          * variable is fine; only its absence is an error. The d3d10umd
+          * frontend always declares the position as an input. */
+         assert(c->input_var_position);
          return nir_src_for_ssa(nir_load_var(&c->build, c->input_var_position));
       } else if (c->scan->processor == MESA_SHADER_FRAGMENT &&
           c->scan->input_semantic_name[index] == TGSI_SEMANTIC_PCOORD) {
@@ -745,7 +790,22 @@ ttn_src_for_file_and_index(struct ttn_compile *c, unsigned file, unsigned index,
    }
 
    default:
-      UNREACHABLE("bad src file");
+      /* Say which, and hand back zeros, so that one unsupported register
+       * kind costs a wrong pixel and not the process. */
+      mesa_loge("tgsi_to_nir: unsupported source register file %u index %u", file, index);
+#if defined(_WIN32) && defined(_wassert)
+      {
+         /* The wddm-mali-g52 assertion log (src/util/mali_wassert.c), with
+          * the numbers an assert() cannot carry. */
+         wchar_t what[96];
+         swprintf(what, 96, L"bad src file %u index %u", file, index);
+         _wassert(what, L"tgsi_to_nir.c", __LINE__);
+      }
+#else
+      assert(!"bad src file");
+#endif
+      src = nir_src_for_ssa(nir_imm_vec4(b, 0.0f, 0.0f, 0.0f, 0.0f));
+      break;
    }
 
 
@@ -802,6 +862,7 @@ ttn_get_src(struct ttn_compile *c, struct tgsi_full_src_register *tgsi_fsrc,
    if (tgsi_src->File == TGSI_FILE_NULL) {
       return nir_imm_float(b, 0.0);
    } else if (tgsi_src->File == TGSI_FILE_SAMPLER ||
+              tgsi_src->File == TGSI_FILE_SAMPLER_VIEW ||
               tgsi_src->File == TGSI_FILE_IMAGE ||
               tgsi_src->File == TGSI_FILE_BUFFER) {
       /* Only the index of the resource gets used in texturing, and it will
@@ -1030,6 +1091,13 @@ get_sampler_var(struct ttn_compile *c, int binding,
       if (op == nir_texop_txf || op == nir_texop_txf_ms)
          BITSET_SET(c->build.shader->info.textures_used_by_txf, binding);
       BITSET_SET(c->build.shader->info.samplers_used, binding);
+      /* The GLSL linker records which textures are buffers; nothing else
+       * does. Panfrost on Bifrost reaches a texel buffer through the
+       * attribute array and sizes that array from this set: without it a
+       * fragment shader has no attributes at all and every fetch reads
+       * zero (Direct2D's text: the glyph coverage is in a buffer). */
+      if (dim == GLSL_SAMPLER_DIM_BUF)
+         BITSET_SET(c->build.shader->info.texture_buffers, binding);
    }
 
    return var;
@@ -1329,6 +1397,181 @@ ttn_tex(struct ttn_compile *c, nir_def **src)
    nir_def_init(&instr->instr, &instr->def,
                 nir_tex_instr_dest_size(instr), 32);
    nir_builder_instr_insert(b, &instr->instr);
+   return nir_pad_vector_imm_int(b, &instr->def, 0, 4);
+}
+
+/*
+ * The SAMPLE family: Direct3D 10 style sampling, where the texture (a
+ * sampler view) and the sampler state are separate registers.
+ *
+ *    SAMPLE      dst, coord, sview, sampler
+ *    SAMPLE_B    dst, coord, sview, sampler, bias.x
+ *    SAMPLE_L    dst, coord, sview, sampler, lod.x
+ *    SAMPLE_C    dst, coord, sview, sampler, ref.x
+ *    SAMPLE_C_LZ dst, coord, sview, sampler, ref.x      (level zero)
+ *    SAMPLE_D    dst, coord, sview, sampler, ddx, ddy
+ *    SAMPLE_I    dst, coord (integer, lod in w), sview   (a fetch, no sampler)
+ *    SAMPLE_I_MS dst, coord, sview, sample index.x
+ *
+ * The d3d10umd frontend emits nothing else for textures. The target comes
+ * from the sampler view's declaration.
+ */
+static nir_def *
+ttn_sample(struct ttn_compile *c, nir_def **src)
+{
+   nir_builder *b = &c->build;
+   struct tgsi_full_instruction *tgsi_inst = &c->token->FullInstruction;
+   unsigned opcode = tgsi_inst->Instruction.Opcode;
+   bool fetch = opcode == TGSI_OPCODE_SAMPLE_I || opcode == TGSI_OPCODE_SAMPLE_I_MS;
+   bool compare = opcode == TGSI_OPCODE_SAMPLE_C || opcode == TGSI_OPCODE_SAMPLE_C_LZ;
+   unsigned sview, samp, num_srcs, i;
+   nir_tex_instr *instr;
+   nir_texop op;
+
+   assert(tgsi_inst->Src[1].Register.File == TGSI_FILE_SAMPLER_VIEW);
+   sview = tgsi_inst->Src[1].Register.Index;
+   samp = fetch ? sview : tgsi_inst->Src[2].Register.Index;
+
+   unsigned target = sview < c->num_samp_types ? c->sview_targets[sview] : TGSI_TEXTURE_2D;
+
+   /* texture deref, sampler deref, coordinate */
+   num_srcs = 3;
+   switch (opcode) {
+   case TGSI_OPCODE_SAMPLE:
+      op = nir_texop_tex;
+      break;
+   case TGSI_OPCODE_SAMPLE_B:
+      op = nir_texop_txb;
+      num_srcs += 1;
+      break;
+   case TGSI_OPCODE_SAMPLE_L:
+      op = nir_texop_txl;
+      num_srcs += 1;
+      break;
+   case TGSI_OPCODE_SAMPLE_C:
+      op = nir_texop_tex;
+      num_srcs += 1;
+      break;
+   case TGSI_OPCODE_SAMPLE_C_LZ:
+      op = nir_texop_txl;
+      num_srcs += 2;
+      break;
+   case TGSI_OPCODE_SAMPLE_D:
+      op = nir_texop_txd;
+      num_srcs += 2;
+      break;
+   case TGSI_OPCODE_SAMPLE_I:
+      op = nir_texop_txf;
+      if (target != TGSI_TEXTURE_BUFFER)
+         num_srcs += 1;
+      break;
+   case TGSI_OPCODE_SAMPLE_I_MS:
+      op = nir_texop_txf_ms;
+      num_srcs += 1;
+      break;
+   default:
+      UNREACHABLE("not a SAMPLE opcode");
+   }
+   num_srcs += tgsi_inst->Texture.NumOffsets;
+
+   instr = nir_tex_instr_create(b->shader, num_srcs);
+   instr->op = op;
+   instr->can_speculate = true;
+
+   get_texture_info(target, &instr->sampler_dim, &instr->is_shadow, &instr->is_array);
+   if (compare)
+      instr->is_shadow = true;
+
+   instr->coord_components =
+      glsl_get_sampler_dim_coordinate_components(instr->sampler_dim);
+   unsigned spatial = instr->coord_components;
+   if (instr->is_array)
+      instr->coord_components++;
+
+   nir_alu_type sampler_type =
+      sview < c->num_samp_types ? c->samp_types[sview] : nir_type_float32;
+   instr->dest_type = compare ? nir_type_float32 : sampler_type;
+
+   nir_variable *tex_var =
+      get_sampler_var(c, sview, instr->sampler_dim, instr->is_shadow,
+                      instr->is_array, base_type_for_alu_type(sampler_type), op);
+   nir_deref_instr *tex_deref = nir_build_deref_var(b, tex_var);
+   nir_deref_instr *samp_deref = tex_deref;
+
+   if (!fetch && samp != sview && samp < PIPE_MAX_SAMPLERS) {
+      nir_variable *var = c->bare_samplers[samp][compare];
+      if (!var) {
+         var = nir_variable_create(b->shader, nir_var_uniform,
+                                   compare ? glsl_bare_shadow_sampler_type()
+                                           : glsl_bare_sampler_type(),
+                                   "sampler_state");
+         var->data.binding = samp;
+         var->data.explicit_binding = true;
+         c->bare_samplers[samp][compare] = var;
+         BITSET_SET(b->shader->info.samplers_used, samp);
+      }
+      samp_deref = nir_build_deref_var(b, var);
+   }
+
+   unsigned n = 0;
+   instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_texture_deref, &tex_deref->def);
+   instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_sampler_deref, &samp_deref->def);
+   instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_coord,
+                                         nir_trim_vector(b, src[0], instr->coord_components));
+
+   switch (opcode) {
+   case TGSI_OPCODE_SAMPLE_B:
+      instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_bias, ttn_channel(b, src[3], X));
+      break;
+   case TGSI_OPCODE_SAMPLE_L:
+      instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_lod, ttn_channel(b, src[3], X));
+      break;
+   case TGSI_OPCODE_SAMPLE_C:
+      instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_comparator, ttn_channel(b, src[3], X));
+      break;
+   case TGSI_OPCODE_SAMPLE_C_LZ:
+      instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_float(b, 0.0f));
+      instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_comparator, ttn_channel(b, src[3], X));
+      break;
+   case TGSI_OPCODE_SAMPLE_D:
+      instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_ddx, nir_trim_vector(b, src[3], spatial));
+      instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_ddy, nir_trim_vector(b, src[4], spatial));
+      break;
+   case TGSI_OPCODE_SAMPLE_I:
+      if (target != TGSI_TEXTURE_BUFFER)
+         instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_lod, ttn_channel(b, src[0], W));
+      break;
+   case TGSI_OPCODE_SAMPLE_I_MS:
+      instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_ms_index, ttn_channel(b, src[2], X));
+      break;
+   default:
+      break;
+   }
+
+   for (i = 0; i < tgsi_inst->Texture.NumOffsets; i++) {
+      struct tgsi_texture_offset *tex_offset = &tgsi_inst->TexOffsets[i];
+      nir_alu_src offset;
+
+      memset(&offset, 0, sizeof(offset));
+      offset.src = ttn_src_for_file_and_index(c, tex_offset->File, tex_offset->Index,
+                                              NULL, NULL, NULL, true);
+      offset.swizzle[0] = tex_offset->SwizzleX;
+      offset.swizzle[1] = tex_offset->SwizzleY;
+      offset.swizzle[2] = tex_offset->SwizzleZ;
+      offset.swizzle[3] = TGSI_SWIZZLE_W;
+
+      instr->src[n++] = nir_tex_src_for_ssa(nir_tex_src_offset,
+                                            nir_mov_alu(b, offset, MAX2(spatial, 1)));
+   }
+
+   assert(n == num_srcs);
+
+   nir_def_init(&instr->instr, &instr->def, nir_tex_instr_dest_size(instr), 32);
+   nir_builder_instr_insert(b, &instr->instr);
+
+   /* A comparison returns one value; Direct3D reads it from any component. */
+   if (instr->def.num_components == 1)
+      return nir_replicate(b, &instr->def, 4);
    return nir_pad_vector_imm_int(b, &instr->def, 0, 4);
 }
 
@@ -1854,6 +2097,17 @@ ttn_emit_instruction(struct ttn_compile *c)
       dst = ttn_tex(c, src);
       break;
 
+   case TGSI_OPCODE_SAMPLE:
+   case TGSI_OPCODE_SAMPLE_B:
+   case TGSI_OPCODE_SAMPLE_L:
+   case TGSI_OPCODE_SAMPLE_C:
+   case TGSI_OPCODE_SAMPLE_C_LZ:
+   case TGSI_OPCODE_SAMPLE_D:
+   case TGSI_OPCODE_SAMPLE_I:
+   case TGSI_OPCODE_SAMPLE_I_MS:
+      dst = ttn_sample(c, src);
+      break;
+
    case TGSI_OPCODE_TXQ:
       dst = ttn_txq(c, src);
       break;
@@ -2263,6 +2517,7 @@ ttn_compile_init(const void *tgsi_tokens,
 
    c->num_samp_types = scan.file_max[TGSI_FILE_SAMPLER_VIEW] + 1;
    c->samp_types = rzalloc_array(c, nir_alu_type, c->num_samp_types);
+   c->sview_targets = rzalloc_array(c, unsigned, c->num_samp_types);
 
    ttn_parse_tgsi(c, tgsi_tokens);
    ttn_add_output_stores(c);

@@ -41,6 +41,18 @@
 #include "util/format/u_format.h"
 
 
+static inline bool
+PipeSurfaceEqual(const struct pipe_surface *a, const struct pipe_surface *b)
+{
+   return a->texture == b->texture &&
+          a->format == b->format &&
+          a->level == b->level &&
+          a->first_layer == b->first_layer &&
+          a->last_layer == b->last_layer &&
+          a->nr_samples == b->nr_samples;
+}
+
+
 /*
  * ----------------------------------------------------------------------
  *
@@ -83,8 +95,12 @@ CreateRenderTargetView(
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_resource *resource = CastPipeResource(pCreateRenderTargetView->hDrvResource);
+   Resource *pRes = CastResource(pCreateRenderTargetView->hDrvResource);
+   struct pipe_resource *resource = pRes ? pRes->resource : NULL;
    RenderTargetView *pRTView = CastRenderTargetView(hRenderTargetView);
+
+   memset(pRTView, 0, sizeof *pRTView);
+   list_inithead(&pRTView->link);
 
    struct pipe_surface desc;
 
@@ -95,7 +111,8 @@ CreateRenderTargetView(
    switch (pCreateRenderTargetView->ResourceDimension) {
    case D3D10DDIRESOURCE_BUFFER:
       LOG_UNSUPPORTED("Render target view into buffer!");
-      SetError(hDevice, E_NOTIMPL);
+      pipe_resource_reference(&desc.texture, NULL);
+      SetError(hDevice, E_OUTOFMEMORY);
       return;
    case D3D10DDIRESOURCE_TEXTURE1D:
       ASSERT(pCreateRenderTargetView->Tex1D.ArraySize != (UINT)-1);
@@ -130,6 +147,11 @@ CreateRenderTargetView(
    }
 
    pRTView->surface = desc;
+   pRTView->hRTRenderTargetView = hRTRenderTargetView;
+   if (pRes) {
+      pRTView->owner = pRes;
+      list_addtail(&pRTView->link, &pRes->rtv_list);
+   }
 }
 
 
@@ -145,13 +167,46 @@ CreateRenderTargetView(
  * ----------------------------------------------------------------------
  */
 
+static void BindDepthStencilState(Device *pDevice);
+
 void APIENTRY
 DestroyRenderTargetView(D3D10DDI_HDEVICE hDevice,                       // IN
                         D3D10DDI_HRENDERTARGETVIEW hRenderTargetView)   // IN
 {
    LOG_ENTRYPOINT();
 
+   Device *pDevice = CastDevice(hDevice);
    RenderTargetView *pRTView = CastRenderTargetView(hRenderTargetView);
+
+   bool fb_dirty = false;
+   for (unsigned i = 0; i < PIPE_MAX_COLOR_BUFS; ++i) {
+      if (pDevice->bound_rtvs[i] == pRTView) {
+         pDevice->bound_rtvs[i] = NULL;
+         if (pDevice->fb.cbufs[i].texture) {
+            pipe_resource_reference(&pDevice->fb.cbufs[i].texture, NULL);
+            memset(&pDevice->fb.cbufs[i], 0, sizeof(pDevice->fb.cbufs[i]));
+            fb_dirty = true;
+         }
+      }
+   }
+   if (fb_dirty) {
+      unsigned nr_cbufs = 0;
+      for (unsigned i = 0; i < PIPE_MAX_COLOR_BUFS; ++i) {
+         if (pDevice->fb.cbufs[i].texture)
+            nr_cbufs = i + 1;
+      }
+      pDevice->fb.nr_cbufs = nr_cbufs;
+      unsigned width, height;
+      util_framebuffer_min_size(&pDevice->fb, &width, &height);
+      pDevice->fb.width = width;
+      pDevice->fb.height = height;
+      if (pDevice->pipe)
+         pDevice->pipe->set_framebuffer_state(pDevice->pipe, &pDevice->fb);
+   }
+   if (pRTView->owner) {
+      list_delinit(&pRTView->link);
+      pRTView->owner = NULL;
+   }
 
    pipe_resource_reference(&pRTView->surface.texture, NULL);
 }
@@ -175,7 +230,8 @@ ClearRenderTargetView(D3D10DDI_HDEVICE hDevice,                      // IN
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
+   Device *pDevice = CastDevice(hDevice);
+   struct pipe_context *pipe = pDevice->pipe;
    struct pipe_surface *surface = CastPipeRenderTargetView(hRenderTargetView);
    union pipe_color_union clear_color;
 
@@ -230,6 +286,25 @@ ClearRenderTargetView(D3D10DDI_HDEVICE hDevice,                      // IN
       clear_color.f[3] = pColorRGBA[3];
    }
 
+   if (surface && surface->texture &&
+       pDevice->fb.width == pipe_surface_width(surface) &&
+       pDevice->fb.height == pipe_surface_height(surface)) {
+      for (unsigned i = 0; i < pDevice->fb.nr_cbufs; ++i) {
+         if (pDevice->fb.cbufs[i].texture &&
+             PipeSurfaceEqual(&pDevice->fb.cbufs[i], surface)) {
+            pipe->clear(pipe,
+                        PIPE_CLEAR_COLOR0 << i,
+                        0xFu << (4 * i),
+                        0,
+                        NULL,
+                        &clear_color,
+                        0.0,
+                        0);
+            return;
+         }
+      }
+   }
+
    pipe->clear_render_target(pipe,
                              surface,
                              &clear_color,
@@ -262,6 +337,15 @@ CalcPrivateDepthStencilViewSize(
 }
 
 
+SIZE_T APIENTRY
+CalcPrivateDepthStencilViewSize11(
+   D3D10DDI_HDEVICE hDevice,                                               // IN
+   __in const D3D11DDIARG_CREATEDEPTHSTENCILVIEW *pCreateDepthStencilView) // IN
+{
+   return sizeof(DepthStencilView);
+}
+
+
 /*
  * ----------------------------------------------------------------------
  *
@@ -281,8 +365,12 @@ CreateDepthStencilView(
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_resource *resource = CastPipeResource(pCreateDepthStencilView->hDrvResource);
+   Resource *pRes = CastResource(pCreateDepthStencilView->hDrvResource);
+   struct pipe_resource *resource = pRes ? pRes->resource : NULL;
    DepthStencilView *pDSView = CastDepthStencilView(hDepthStencilView);
+
+   memset(pDSView, 0, sizeof *pDSView);
+   list_inithead(&pDSView->link);
 
    struct pipe_surface desc;
 
@@ -318,6 +406,39 @@ CreateDepthStencilView(
    }
 
    pDSView->surface = desc;
+   pDSView->hRTDepthStencilView = hRTDepthStencilView;
+   if (pRes) {
+      pDSView->owner = pRes;
+      list_addtail(&pDSView->link, &pRes->dsv_list);
+   }
+}
+
+
+void APIENTRY
+CreateDepthStencilView11(
+   D3D10DDI_HDEVICE hDevice,                                               // IN
+   __in const D3D11DDIARG_CREATEDEPTHSTENCILVIEW *pCreateDepthStencilView, // IN
+   D3D10DDI_HDEPTHSTENCILVIEW hDepthStencilView,                           // IN
+   D3D10DDI_HRTDEPTHSTENCILVIEW hRTDepthStencilView)                       // IN
+{
+   D3D10DDIARG_CREATEDEPTHSTENCILVIEW desc10 = {};
+   desc10.hDrvResource = pCreateDepthStencilView->hDrvResource;
+   desc10.Format = pCreateDepthStencilView->Format;
+   desc10.ResourceDimension = pCreateDepthStencilView->ResourceDimension;
+   switch (pCreateDepthStencilView->ResourceDimension) {
+   case D3D10DDIRESOURCE_TEXTURE1D:
+      desc10.Tex1D = pCreateDepthStencilView->Tex1D;
+      break;
+   case D3D10DDIRESOURCE_TEXTURE2D:
+      desc10.Tex2D = pCreateDepthStencilView->Tex2D;
+      break;
+   case D3D10DDIRESOURCE_TEXTURECUBE:
+      desc10.TexCube = pCreateDepthStencilView->TexCube;
+      break;
+   default:
+      break;
+   }
+   CreateDepthStencilView(hDevice, &desc10, hDepthStencilView, hRTDepthStencilView);
 }
 
 
@@ -339,7 +460,28 @@ DestroyDepthStencilView(D3D10DDI_HDEVICE hDevice,                       // IN
 {
    LOG_ENTRYPOINT();
 
+   Device *pDevice = CastDevice(hDevice);
    DepthStencilView *pDSView = CastDepthStencilView(hDepthStencilView);
+
+   if (pDevice->bound_dsv == pDSView) {
+      pDevice->bound_dsv = NULL;
+      if (pDevice->fb.zsbuf.texture) {
+         pipe_resource_reference(&pDevice->fb.zsbuf.texture, NULL);
+         memset(&pDevice->fb.zsbuf, 0, sizeof(pDevice->fb.zsbuf));
+         unsigned width, height;
+         util_framebuffer_min_size(&pDevice->fb, &width, &height);
+         pDevice->fb.width = width;
+         pDevice->fb.height = height;
+         if (pDevice->pipe) {
+            pDevice->pipe->set_framebuffer_state(pDevice->pipe, &pDevice->fb);
+            BindDepthStencilState(pDevice);
+         }
+      }
+   }
+   if (pDSView->owner) {
+      list_delinit(&pDSView->link);
+      pDSView->owner = NULL;
+   }
 
    pipe_resource_reference(&pDSView->surface.texture, NULL);
 }
@@ -365,7 +507,8 @@ ClearDepthStencilView(D3D10DDI_HDEVICE hDevice,                      // IN
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
+   Device *pDevice = CastDevice(hDevice);
+   struct pipe_context *pipe = pDevice->pipe;
    struct pipe_surface *surface = CastPipeDepthStencilView(hDepthStencilView);
 
    unsigned flags = 0;
@@ -374,6 +517,25 @@ ClearDepthStencilView(D3D10DDI_HDEVICE hDevice,                      // IN
    }
    if (Flags & D3D10_DDI_CLEAR_STENCIL) {
       flags |= PIPE_CLEAR_STENCIL;
+   }
+   if (!flags) {
+      return;
+   }
+
+   if (surface && surface->texture && pDevice->fb.zsbuf.texture &&
+       pDevice->fb.width == pipe_surface_width(surface) &&
+       pDevice->fb.height == pipe_surface_height(surface) &&
+       PipeSurfaceEqual(&pDevice->fb.zsbuf, surface)) {
+      static const union pipe_color_union zero_color = {};
+      pipe->clear(pipe,
+                  flags,
+                  0,
+                  (flags & PIPE_CLEAR_STENCIL) ? 0xFF : 0,
+                  NULL,
+                  &zero_color,
+                  Depth,
+                  Stencil);
+      return;
    }
 
    pipe->clear_depth_stencil(pipe,
@@ -556,6 +718,7 @@ CreateBlendState(D3D10DDI_HDEVICE hDevice,                     // IN
 
    struct pipe_blend_state state;
    memset(&state, 0, sizeof state);
+   state.max_rt = MIN2(PIPE_MAX_COLOR_BUFS, D3D10_DDI_SIMULTANEOUS_RENDER_TARGET_COUNT) - 1;
 
    for (i = 0; i < MIN2(PIPE_MAX_COLOR_BUFS, D3D10_DDI_SIMULTANEOUS_RENDER_TARGET_COUNT); ++i) {
       state.rt[i].blend_enable = pBlendDesc->BlendEnable[i];
@@ -631,6 +794,7 @@ CreateBlendState1(D3D10DDI_HDEVICE hDevice,                     // IN
 
    struct pipe_blend_state state;
    memset(&state, 0, sizeof state);
+   state.max_rt = MIN2(PIPE_MAX_COLOR_BUFS, D3D10_DDI_SIMULTANEOUS_RENDER_TARGET_COUNT) - 1;
 
    state.alpha_to_coverage = pBlendDesc->AlphaToCoverageEnable;
    state.independent_blend_enable = pBlendDesc->IndependentBlendEnable;
@@ -682,9 +846,14 @@ DestroyBlendState(D3D10DDI_HDEVICE hDevice,           // IN
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
+   Device *pDevice = CastDevice(hDevice);
+   struct pipe_context *pipe = pDevice->pipe;
    BlendState *pBlendState = CastBlendState(hBlendState);
 
+   if (pDevice->bound_blend_valid && pDevice->bound_blend == pBlendState->handle) {
+      pDevice->bound_blend = NULL;
+      pDevice->bound_blend_valid = false;
+   }
    pipe->delete_blend_state(pipe, pBlendState->handle);
 }
 
@@ -707,10 +876,15 @@ SetBlendState(D3D10DDI_HDEVICE hDevice,      // IN
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
+   Device *pDevice = CastDevice(hDevice);
+   struct pipe_context *pipe = pDevice->pipe;
    void *state = CastPipeBlendState(hState);
 
-   pipe->bind_blend_state(pipe, state);
+   if (!pDevice->bound_blend_valid || pDevice->bound_blend != state) {
+      pipe->bind_blend_state(pipe, state);
+      pDevice->bound_blend = state;
+      pDevice->bound_blend_valid = true;
+   }
 
    struct pipe_blend_color color;
    color.color[0] = pBlendFactor[0];
@@ -718,9 +892,41 @@ SetBlendState(D3D10DDI_HDEVICE hDevice,      // IN
    color.color[2] = pBlendFactor[2];
    color.color[3] = pBlendFactor[3];
 
-   pipe->set_blend_color(pipe, &color);
+   if (!pDevice->bound_blend_color_valid ||
+       memcmp(&pDevice->bound_blend_color, &color, sizeof(color)) != 0) {
+      pipe->set_blend_color(pipe, &color);
+      pDevice->bound_blend_color = color;
+      pDevice->bound_blend_color_valid = true;
+   }
 
-   pipe->set_sample_mask(pipe, SampleMask);
+   if (!pDevice->bound_sample_mask_valid || pDevice->bound_sample_mask != SampleMask) {
+      pipe->set_sample_mask(pipe, SampleMask);
+      pDevice->bound_sample_mask = SampleMask;
+      pDevice->bound_sample_mask_valid = true;
+   }
+}
+
+
+/*
+ * D3D10: with no depth-stencil view bound, the depth and stencil tests do
+ * not run. Gallium leaves that to the frontend (st/mesa disables the tests
+ * when the framebuffer has no depth or stencil), and hardware drivers rely
+ * on it: Panfrost tests against an uninitialised depth tile buffer and drops
+ * every fragment. softpipe happens to skip the tests itself.
+ */
+static void
+BindDepthStencilState(Device *pDevice)
+{
+   struct DepthStencilState *dss = pDevice->bound_dss;
+   void *handle = NULL;
+
+   if (dss)
+      handle = pDevice->fb.zsbuf.texture ? dss->handle : dss->handle_no_zs;
+   if (!pDevice->bound_dss_pipe_valid || pDevice->bound_dss_pipe_handle != handle) {
+      pDevice->pipe->bind_depth_stencil_alpha_state(pDevice->pipe, handle);
+      pDevice->bound_dss_pipe_handle = handle;
+      pDevice->bound_dss_pipe_valid = true;
+   }
 }
 
 
@@ -747,26 +953,32 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
    Device *pDevice = CastDevice(hDevice);
 
    struct pipe_context *pipe = pDevice->pipe;
+   struct pipe_framebuffer_state new_fb;
+   memset(&new_fb, 0, sizeof new_fb);
 
-   pDevice->fb.nr_cbufs = 0;
    for (unsigned i = 0; i < RTargets; ++i) {
-      struct pipe_surface *psurf = CastPipeRenderTargetView(phRenderTargetView[i]);
-      pipe_resource_reference(&pDevice->fb.cbufs[i].texture,
-                              psurf && psurf->texture ? psurf->texture : NULL);
+      RenderTargetView *rtv = CastRenderTargetView(phRenderTargetView[i]);
+      struct pipe_surface *psurf = rtv ? &rtv->surface : NULL;
+      pDevice->bound_rtvs[i] = rtv;
       if (psurf && psurf->texture) {
-         pDevice->fb.nr_cbufs = i + 1;
-         pDevice->fb.cbufs[i] = *psurf;
+         new_fb.nr_cbufs = i + 1;
+         new_fb.cbufs[i] = *psurf;
+         new_fb.cbufs[i].texture = NULL;
+         pipe_resource_reference(&new_fb.cbufs[i].texture, psurf->texture);
       }
    }
 
    for (unsigned i = RTargets; i < PIPE_MAX_COLOR_BUFS; ++i) {
-      pipe_resource_reference(&pDevice->fb.cbufs[i].texture, NULL);
+      pDevice->bound_rtvs[i] = NULL;
    }
 
-   struct pipe_surface *zsbuf = CastPipeDepthStencilView(hDepthStencilView);
-   pipe_resource_reference(&pDevice->fb.zsbuf.texture, zsbuf && zsbuf->texture ? zsbuf->texture : NULL);
-   if(zsbuf && zsbuf->texture) {
-      pDevice->fb.zsbuf = *zsbuf;
+   DepthStencilView *dsv = CastDepthStencilView(hDepthStencilView);
+   struct pipe_surface *zsbuf = dsv ? &dsv->surface : NULL;
+   pDevice->bound_dsv = dsv;
+   if (zsbuf && zsbuf->texture) {
+      new_fb.zsbuf = *zsbuf;
+      new_fb.zsbuf.texture = NULL;
+      pipe_resource_reference(&new_fb.zsbuf.texture, zsbuf->texture);
    }
 
    /*
@@ -774,11 +986,50 @@ SetRenderTargets(D3D10DDI_HDEVICE hDevice,                              // IN
     * actually specifies that they be identical for all bound views.
     */
    unsigned width, height;
-   util_framebuffer_min_size(&pDevice->fb, &width, &height);
-   pDevice->fb.width = width;
-   pDevice->fb.height = height;
+   util_framebuffer_min_size(&new_fb, &width, &height);
+   new_fb.width = width;
+   new_fb.height = height;
+
+   if (util_framebuffer_state_equal(&pDevice->fb, &new_fb)) {
+      util_unreference_framebuffer_state(&new_fb);
+      return;
+   }
+
+   const bool had_zs = pDevice->fb.zsbuf.texture != NULL;
+   const bool has_zs = new_fb.zsbuf.texture != NULL;
+   util_copy_framebuffer_state(&pDevice->fb, &new_fb);
+   util_unreference_framebuffer_state(&new_fb);
 
    pipe->set_framebuffer_state(pipe, &pDevice->fb);
+
+   /* Whether a depth-stencil view is bound decides the effective state. */
+   if (had_zs != has_zs) {
+      BindDepthStencilState(pDevice);
+   }
+}
+
+
+void APIENTRY
+SetRenderTargets11(
+   D3D10DDI_HDEVICE hDevice,
+   __in_ecount (RTargets) const D3D10DDI_HRENDERTARGETVIEW *phRenderTargetView,
+   UINT RTargets,
+   UINT ClearTargets,
+   D3D10DDI_HDEPTHSTENCILVIEW hDepthStencilView,
+   __in_ecount (NumUAVs) const D3D11DDI_HUNORDEREDACCESSVIEW *phUnorderedAccessView,
+   __in_ecount (NumUAVs) const UINT *pUAVInitialCounts,
+   UINT UAVStartSlot,
+   UINT NumUAVs,
+   UINT UAVRangeStart,
+   UINT UAVRangeSize)
+{
+   (void)phUnorderedAccessView;
+   (void)pUAVInitialCounts;
+   (void)UAVStartSlot;
+   (void)NumUAVs;
+   (void)UAVRangeStart;
+   (void)UAVRangeSize;
+   SetRenderTargets(hDevice, phRenderTargetView, RTargets, ClearTargets, hDepthStencilView);
 }
 
 
@@ -945,6 +1196,13 @@ CreateDepthStencilState(
 
    pDepthStencilState->handle =
       pipe->create_depth_stencil_alpha_state(pipe, &state);
+
+   state.depth_enabled = 0;
+   state.depth_writemask = 0;
+   state.stencil[0].enabled = 0;
+   state.stencil[1].enabled = 0;
+   pDepthStencilState->handle_no_zs =
+      pipe->create_depth_stencil_alpha_state(pipe, &state);
 }
 
 
@@ -968,6 +1226,14 @@ DestroyDepthStencilState(D3D10DDI_HDEVICE hDevice,                         // IN
    DepthStencilState *pDepthStencilState = CastDepthStencilState(hDepthStencilState);
 
    pipe->delete_depth_stencil_alpha_state(pipe, pDepthStencilState->handle);
+   pipe->delete_depth_stencil_alpha_state(pipe, pDepthStencilState->handle_no_zs);
+
+   Device *pDevice = CastDevice(hDevice);
+   if (pDevice->bound_dss == pDepthStencilState) {
+      pDevice->bound_dss = NULL;
+      pDevice->bound_dss_pipe_handle = NULL;
+      pDevice->bound_dss_pipe_valid = false;
+   }
 }
 
 
@@ -988,13 +1254,17 @@ SetDepthStencilState(D3D10DDI_HDEVICE hDevice,           // IN
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
-   void *state = CastPipeDepthStencilState(hState);
-   struct pipe_stencil_ref psr;
+   Device *pDevice = CastDevice(hDevice);
+   struct pipe_context *pipe = pDevice->pipe;
 
-   psr.ref_value[0] = StencilRef;
-   psr.ref_value[1] = StencilRef;
-
-   pipe->bind_depth_stencil_alpha_state(pipe, state);
-   pipe->set_stencil_ref(pipe, psr);
+   pDevice->bound_dss = CastDepthStencilState(hState);
+   BindDepthStencilState(pDevice);
+   if (!pDevice->bound_stencil_ref_valid || pDevice->bound_stencil_ref != StencilRef) {
+      struct pipe_stencil_ref psr;
+      psr.ref_value[0] = StencilRef;
+      psr.ref_value[1] = StencilRef;
+      pipe->set_stencil_ref(pipe, psr);
+      pDevice->bound_stencil_ref = StencilRef;
+      pDevice->bound_stencil_ref_valid = true;
+   }
 }

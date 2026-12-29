@@ -210,7 +210,15 @@ GetCaps(D3D10DDI_HADAPTER hAdapter,
         const D3D10_2DDIARG_GETCAPS *pData)
 {
    LOG_ENTRYPOINT();
+   if (!pData || !pData->pData)
+      return E_INVALIDARG;
    memset(pData->pData, 0, pData->DataSize);
+   if (pData->Type == D3D11DDICAPS_3DPIPELINESUPPORT &&
+       pData->DataSize >= sizeof(D3D11DDI_3DPIPELINESUPPORT_CAPS)) {
+      static_cast<D3D11DDI_3DPIPELINESUPPORT_CAPS *>(pData->pData)->Caps =
+         D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_0) |
+         D3D11DDI_ENCODE_3DPIPELINESUPPORT_CAP(D3D11DDI_3DPIPELINELEVEL_10_1);
+   }
    return S_OK;
 }
 

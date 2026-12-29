@@ -62,6 +62,16 @@ void APIENTRY CreateDepthStencilView(
    D3D10DDI_HDEPTHSTENCILVIEW hDepthStencilView,
    D3D10DDI_HRTDEPTHSTENCILVIEW hRTDepthStencilView);
 
+SIZE_T APIENTRY CalcPrivateDepthStencilViewSize11(
+   D3D10DDI_HDEVICE hDevice,
+   __in const D3D11DDIARG_CREATEDEPTHSTENCILVIEW *pCreateDepthStencilView);
+
+void APIENTRY CreateDepthStencilView11(
+   D3D10DDI_HDEVICE hDevice,
+   __in const D3D11DDIARG_CREATEDEPTHSTENCILVIEW *pCreateDepthStencilView,
+   D3D10DDI_HDEPTHSTENCILVIEW hDepthStencilView,
+   D3D10DDI_HRTDEPTHSTENCILVIEW hRTDepthStencilView);
+
 void APIENTRY DestroyDepthStencilView(D3D10DDI_HDEVICE hDevice,
                              D3D10DDI_HDEPTHSTENCILVIEW hDepthStencilView);
 
@@ -94,6 +104,14 @@ void APIENTRY SetRenderTargets(
    D3D10DDI_HDEVICE hDevice,
    __in_ecount (NumViews) const D3D10DDI_HRENDERTARGETVIEW *phRenderTargetView,
    UINT RTargets, UINT ClearTargets, D3D10DDI_HDEPTHSTENCILVIEW hDepthStencilView);
+
+void APIENTRY SetRenderTargets11(
+   D3D10DDI_HDEVICE hDevice,
+   __in_ecount (RTargets) const D3D10DDI_HRENDERTARGETVIEW *phRenderTargetView,
+   UINT RTargets, UINT ClearTargets, D3D10DDI_HDEPTHSTENCILVIEW hDepthStencilView,
+   __in_ecount (NumUAVs) const D3D11DDI_HUNORDEREDACCESSVIEW *phUnorderedAccessView,
+   __in_ecount (NumUAVs) const UINT *pUAVInitialCounts,
+   UINT UAVStartSlot, UINT NumUAVs, UINT UAVRangeStart, UINT UAVRangeSize);
 
 SIZE_T APIENTRY CalcPrivateDepthStencilStateSize(
    D3D10DDI_HDEVICE hDevice,

@@ -32,12 +32,12 @@
 
 
 #include "DriverIncludes.h"
+#include "util/list.h"
 #include "util/u_hash_table.h"
 #include "cso_cache/cso_context.h"
 
-#define SUPPORT_MSAA 0
-#define SUPPORT_D3D10_1 0
-#define SUPPORT_D3D11 0
+#define SUPPORT_D3D10_1 1
+#define SUPPORT_D3D11 1
 
 
 struct Adapter
@@ -64,6 +64,10 @@ struct Shader
 
 struct Query;
 struct ElementLayout;
+struct Resource;
+struct RenderTargetView;
+struct DepthStencilView;
+struct ShaderResourceView;
 
 struct Device
 {
@@ -71,7 +75,10 @@ struct Device
 
    struct cso_context *cso;
    struct pipe_framebuffer_state fb;
+   RenderTargetView *bound_rtvs[PIPE_MAX_COLOR_BUFS];
+   DepthStencilView *bound_dsv;
    struct pipe_vertex_buffer vertex_buffers[PIPE_MAX_ATTRIBS];
+   struct pipe_resource *null_vertex_buffer;
    unsigned vertex_strides[PIPE_MAX_ATTRIBS];
    struct pipe_resource *index_buffer;
    unsigned restart_index;
@@ -79,6 +86,7 @@ struct Device
    unsigned ib_offset;
    void *samplers[MESA_SHADER_STAGES][PIPE_MAX_SAMPLERS];
    struct pipe_sampler_view *sampler_views[MESA_SHADER_STAGES][PIPE_MAX_SHADER_SAMPLER_VIEWS];
+   ShaderResourceView *bound_srvs[MESA_SHADER_STAGES][PIPE_MAX_SHADER_SAMPLER_VIEWS];
 
    void *empty_fs;
    void *empty_vs;
@@ -89,6 +97,11 @@ struct Device
    struct pipe_stream_output_target *draw_so_target;
    Shader *bound_empty_gs;
    Shader *bound_vs;
+   /* Cached VS CSO variant with attached passthrough-GS stream output for
+    * drivers without geometry shaders (e.g. Panfrost Valhall v9 XFB). */
+   void *so_vs_handle;
+   Shader *so_vs_key;
+   Shader *so_gs_key;
 
    unsigned max_dual_source_render_targets;
 
@@ -98,8 +111,6 @@ struct Device
    HANDLE runtimeAdapter;
    HANDLE presentContext;
    UINT ctxId;
-   HANDLE hContext;
-
    D3DDDI_DEVICECALLBACKS KTCallbacks;
    D3D10DDI_CORELAYER_DEVICECALLBACKS UMCallbacks;
    DXGI_DDI_BASE_CALLBACKS *pDXGIBaseCallbacks;
@@ -113,6 +124,35 @@ struct Device
    ElementLayout *element_layout;
    BOOL velems_changed;
    BOOL vbuffers_changed;
+   uint32_t vb_real_mask;
+   unsigned bound_vb_count;
+
+   /* Cached pipeline state to avoid redundant Gallium dirty flags. */
+   void *bound_rasterizer;
+   bool bound_rasterizer_valid;
+   struct pipe_viewport_state bound_viewport;
+   bool bound_viewport_valid;
+   struct pipe_scissor_state bound_scissor;
+   bool bound_scissor_valid;
+   void *bound_blend;
+   bool bound_blend_valid;
+   struct pipe_blend_color bound_blend_color;
+   bool bound_blend_color_valid;
+   UINT bound_sample_mask;
+   bool bound_sample_mask_valid;
+   void *bound_dss_pipe_handle;
+   bool bound_dss_pipe_valid;
+   UINT bound_stencil_ref;
+   bool bound_stencil_ref_valid;
+   void *bound_vs_pipe_handle;
+   bool bound_vs_pipe_valid;
+   void *bound_fs_pipe_handle;
+   bool bound_fs_pipe_valid;
+
+   /* The depth-stencil state the application bound; what reaches the pipe
+    * depends on whether a depth-stencil view is bound (see
+    * BindDepthStencilState). */
+   struct DepthStencilState *bound_dss;
 };
 
 
@@ -158,15 +198,22 @@ SetError(D3D10DDI_HDEVICE hDevice, HRESULT hr)
 
 struct Resource
 {
-   D3DKMT_HANDLE allocation;
-   HANDLE runtime;
    DXGI_FORMAT Format;
    UINT MipLevels;
    UINT NumSubResources;
+   UINT structure_byte_stride;
    bool buffer;
    struct pipe_resource *resource;
    struct pipe_transfer **transfers;
    struct pipe_stream_output_target *so_target;
+   HANDLE shared_runtime_resource;
+   D3DKMT_HANDLE runtime_allocation;
+   bool scanout_primary;
+   bool gdi_compatible;
+   bool rotated;
+   struct list_head rtv_list;
+   struct list_head dsv_list;
+   struct list_head srv_list;
 };
 
 
@@ -215,6 +262,8 @@ struct RenderTargetView
 {
    struct pipe_surface surface;
    D3D10DDI_HRTRENDERTARGETVIEW hRTRenderTargetView;
+   Resource *owner;
+   struct list_head link;
 };
 
 
@@ -237,6 +286,8 @@ struct DepthStencilView
 {
    struct pipe_surface surface;
    D3D10DDI_HRTDEPTHSTENCILVIEW hRTDepthStencilView;
+   Resource *owner;
+   struct list_head link;
 };
 
 
@@ -279,6 +330,7 @@ CastPipeBlendState(D3D10DDI_HBLENDSTATE hBlendState)
 struct DepthStencilState
 {
    void *handle;
+   void *handle_no_zs;   /* the same with depth and stencil tests off */
 };
 
 
@@ -369,6 +421,9 @@ CastPipeSamplerState(D3D10DDI_HSAMPLER hSampler)
 struct ShaderResourceView
 {
    struct pipe_sampler_view *handle;
+   struct pipe_sampler_view tmpl;
+   Resource *owner;
+   struct list_head link;
 };
 
 
@@ -394,6 +449,7 @@ struct Query
 
    unsigned pipe_type;
    struct pipe_query *handle;
+   struct pipe_fence_handle *fence;
    INT SeqNo;
    UINT GetDataCount;
 
