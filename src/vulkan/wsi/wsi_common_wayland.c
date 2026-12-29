@@ -217,8 +217,7 @@ struct wsi_wl_swapchain {
    bool next_present_force_wait_barrier;
 
    /* Client-side Vulkan MAILBOX single-entry replacement paced by
-    * wl_surface.frame callbacks (prevents flooding compositor + VM-exit fence
-    * storms on virtio-kbase while executing 100% of GPU frames). */
+    * wl_surface.frame callbacks (prevents compositor + VM-exit fence storms). */
    bool mailbox_pacing;
    bool mailbox_frame_ready;
    int32_t mailbox_pending_image;
@@ -3505,6 +3504,7 @@ wsi_wl_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
       } else {
          if (chain->mailbox_pending_image >= 0) {
             uint32_t old_idx = (uint32_t)chain->mailbox_pending_image;
+            chain->mailbox_pending_image = -1;
             chain->images[old_idx].needs_fence_wait = true;
             chain->images[old_idx].busy = false;
          }
@@ -4125,9 +4125,12 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
                       VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
 
    chain->base.use_dma_buf_fences =
-      wsi_device->wayland_dma_buf_fences && buffer_type == WSI_WL_BUFFER_NATIVE &&
+      (wsi_device->wayland_dma_buf_fences || wsi_device->export_present_fence) &&
+      buffer_type == WSI_WL_BUFFER_NATIVE &&
       !chain->base.image_info.explicit_sync;
    const char *wl_mailbox_env = getenv("PANVK_VIRTIO_WL_MAILBOX");
+   if (!wl_mailbox_env || !*wl_mailbox_env)
+      wl_mailbox_env = getenv("PANVK_WL_MAILBOX");
    const bool wl_mailbox_enabled =
       !wl_mailbox_env || strcmp(wl_mailbox_env, "0") != 0;
    chain->mailbox_pacing =

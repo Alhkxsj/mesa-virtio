@@ -38,7 +38,9 @@ panfrost_includes = [
 ]
 
 if panfrost_kmds.contains('kbase')
-  files_panfrost += files('../../../panfrost/vulkan/panvk_kbase_dvfs.c')
+  if host_machine.system() == 'linux'
+    files_panfrost += files('../../../panfrost/vulkan/panvk_kbase_dvfs.c')
+  endif
   panfrost_includes += include_directories('../../../panfrost/vulkan')
 endif
 
@@ -77,7 +79,7 @@ panfrost_deps = [
   idep_u_tracepoints,
 ]
 
-if panfrost_kmds.contains('kbase')
+if panfrost_kmds.contains('kbase') and host_machine.system() == 'linux'
   panfrost_deps += dep_dl
 endif
 
@@ -105,7 +107,7 @@ foreach ver : panfrost_versions
   if ver in ['4', '5', '6', '7', '9']
     files_panfrost_vx += ['pan_jm.c']
   elif ver in ['10', '11', '12', '13', '14']
-    files_panfrost_vx += ['pan_csf.c']
+    files_panfrost_vx += ['pan_csf.c', 'pan_gs.c', 'pan_tess.c', 'pan_tess.h']
   endif
 
   if ver not in ['4', '5']

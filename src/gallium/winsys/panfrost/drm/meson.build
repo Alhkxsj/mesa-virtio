@@ -10,6 +10,10 @@ inc_dirs = [
 if with_panfrost_vdrm
   c_args += '-DHAVE_PANFROST_VDRM'
   inc_dirs += inc_virtio_gpu
+  if panfrost_kmds.contains('kbase')
+    c_args += '-DHAVE_KBASE_VDRM'
+    inc_dirs += include_directories('../../../../panfrost/lib/kmod/virtio')
+  endif
 endif
 
 libpanfrostwinsys = static_library(

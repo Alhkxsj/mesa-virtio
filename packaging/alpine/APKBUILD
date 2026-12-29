@@ -4,7 +4,7 @@
 pkgname=virtio-kbase-guest
 pkgver=26.3.0
 pkgrel=0
-pkgdesc="Mali virtio-kbase PanVK Vulkan ICD and Zink OpenGL guest drivers (musl)"
+pkgdesc="Mali virtio-kbase PanVK Vulkan ICD and native Panfrost OpenGL 4.6 guest drivers (musl)"
 url="https://github.com/Alhkxsj/mesa-virtio"
 arch="aarch64"
 license="MIT"
@@ -72,14 +72,23 @@ build() {
 		-Ddisplay-info=disabled \
 		-Dplatforms=wayland,x11 \
 		-Dbuild-tests=false
-	ninja -C build-panvk src/panfrost/vulkan/libvulkan_panfrost.so
+	ninja -C build-panvk \
+		src/panfrost/vulkan/libvulkan_panfrost.so \
+		src/compiler/clc/mesa_clc \
+		src/compiler/spirv/vtn_bindgen2 \
+		src/panfrost/clc/panfrost_compile
 
-	meson setup build-zink \
+	PATH="$PWD/build-panvk/src/compiler/clc:$PWD/build-panvk/src/compiler/spirv:$PWD/build-panvk/src/panfrost/clc:$PATH" \
+	meson setup build-gl \
 		--buildtype=release \
-		--prefix=/opt/virtio-kbase/zink \
+		--prefix=/opt/virtio-kbase/gl \
 		--libdir=lib \
 		-Dvulkan-drivers= \
-		-Dgallium-drivers=zink \
+		-Dgallium-drivers=panfrost,zink \
+		-Dpanfrost-kmds=kbase \
+		-Dpanfrost-virtio=true \
+		-Dmesa-clc=system \
+		-Dprecomp-compiler=system \
 		-Dllvm=disabled \
 		-Ddraw-use-llvm=false \
 		-Degl=enabled \
@@ -91,7 +100,8 @@ build() {
 		-Ddisplay-info=disabled \
 		-Dplatforms=wayland,x11 \
 		-Dbuild-tests=false
-	ninja -C build-zink
+	PATH="$PWD/build-panvk/src/compiler/clc:$PWD/build-panvk/src/compiler/spirv:$PWD/build-panvk/src/panfrost/clc:$PATH" \
+	ninja -C build-gl
 }
 
 package() {
@@ -101,10 +111,11 @@ package() {
 		"$pkgdir/etc/profile.d"
 	install -m755 build-panvk/src/panfrost/vulkan/libvulkan_panfrost.so \
 		"$pkgdir/opt/virtio-kbase/lib/libvulkan_panfrost.so"
-	DESTDIR="$pkgdir" meson install -C build-zink --no-rebuild
-	rm -rf "$pkgdir/opt/virtio-kbase/zink/share/vulkan" \
-		"$pkgdir/opt/virtio-kbase/zink/include" \
-		"$pkgdir/opt/virtio-kbase/zink/lib/pkgconfig"
+	DESTDIR="$pkgdir" meson install -C build-gl --no-rebuild
+	rm -rf "$pkgdir/opt/virtio-kbase/gl/share/vulkan" \
+		"$pkgdir/opt/virtio-kbase/gl/include" \
+		"$pkgdir/opt/virtio-kbase/gl/lib/pkgconfig"
+	ln -sfn gl "$pkgdir/opt/virtio-kbase/zink"
 
 	cat > "$pkgdir/etc/vulkan/icd.d/panfrost_icd.aarch64.json" <<-'EOF'
 	{
@@ -116,12 +127,12 @@ package() {
 	}
 	EOF
 
-	if [ -f "$pkgdir/opt/virtio-kbase/zink/share/glvnd/egl_vendor.d/50_mesa.json" ]; then
-		cat > "$pkgdir/opt/virtio-kbase/zink/share/glvnd/egl_vendor.d/50_mesa.json" <<-'EOF'
+	if [ -f "$pkgdir/opt/virtio-kbase/gl/share/glvnd/egl_vendor.d/50_mesa.json" ]; then
+		cat > "$pkgdir/opt/virtio-kbase/gl/share/glvnd/egl_vendor.d/50_mesa.json" <<-'EOF'
 		{
 		    "file_format_version" : "1.0.0",
 		    "ICD" : {
-		        "library_path" : "/opt/virtio-kbase/zink/lib/libEGL_mesa.so.0"
+		        "library_path" : "/opt/virtio-kbase/gl/lib/libEGL_mesa.so.0"
 		    }
 		}
 		EOF
@@ -148,12 +159,11 @@ package() {
 	  export VK_ICD_FILENAMES=/etc/vulkan/icd.d/panfrost_icd.aarch64.json
 	  export MESA_SHADER_CACHE_DIR="/tmp/mesa-shader-cache-$(id -u)"
 	  mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
-	  export MESA_LOADER_DRIVER_OVERRIDE=zink
 	  export ZINK_DESCRIPTORS=lazy
-	  export LD_LIBRARY_PATH="/opt/virtio-kbase/zink/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-	  export LIBGL_DRIVERS_PATH=/opt/virtio-kbase/zink/lib/dri
-	  export GBM_BACKENDS_PATH=/opt/virtio-kbase/zink/lib/gbm
-	  export __EGL_VENDOR_LIBRARY_FILENAMES=/opt/virtio-kbase/zink/share/glvnd/egl_vendor.d/50_mesa.json
+	  export LD_LIBRARY_PATH="/opt/virtio-kbase/gl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+	  export LIBGL_DRIVERS_PATH=/opt/virtio-kbase/gl/lib/dri
+	  export GBM_BACKENDS_PATH=/opt/virtio-kbase/gl/lib/gbm
+	  export __EGL_VENDOR_LIBRARY_FILENAMES=/opt/virtio-kbase/gl/share/glvnd/egl_vendor.d/50_mesa.json
 	fi
 	unset -f _vkbase_detect
 	EOF

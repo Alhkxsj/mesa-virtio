@@ -234,13 +234,10 @@ wsi_signal_dma_buf_from_fence(const struct wsi_swapchain *chain,
    if (result == VK_SUCCESS) {
       if (fd < 0) {
          result = VK_ERROR_INVALID_EXTERNAL_HANDLE;
-      } else {
-         /* If the GPU work is already complete (e.g. signaled via zero-VM-exit
-          * shmem spin), importing an already-signaled fence onto dma_resv is a
-          * no-op; skipping the ioctl avoids forcing downstream Wayland/acquire
-          * paths to export & poll a redundant fence. */
-         if (!wsi_sync_file_is_signaled(fd))
-            result = wsi_dma_buf_import_sync_file(image->dma_buf_fd, fd);
+      } else if (!wsi_sync_file_is_signaled(fd)) {
+         /* Skip importing already-signaled fences onto dma_resv so downstream
+          * Wayland/acquire paths don't export & poll redundant fences. */
+         result = wsi_dma_buf_import_sync_file(image->dma_buf_fd, fd);
       }
    }
    if (fd >= 0)

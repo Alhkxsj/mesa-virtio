@@ -41,6 +41,11 @@
 #ifdef HAVE_PANFROST_VDRM
 #include "virtio/virtio-gpu/drm_hw.h"
 #endif
+#ifdef HAVE_KBASE_VDRM
+#include <stdlib.h>
+#include <string.h>
+#include "kbase_proto.h"
+#endif
 
 struct renderonly_scanout *
 panfrost_create_kms_dumb_buffer_for_resource(struct pipe_resource *rsc,
@@ -140,6 +145,16 @@ panfrost_drm_screen_create_renderonly(int fd, struct renderonly *ro,
 bool
 panfrost_drm_probe_nctx(int fd, const struct virgl_renderer_capset_drm *caps)
 {
+#ifdef HAVE_KBASE_VDRM
+   if (caps->context_type == VIRTGPU_DRM_CONTEXT_KBASE) {
+      if (debug_get_bool_option("PANFROST_KBASE_VDRM_DISABLE", false))
+         return false;
+      const char *def = getenv("PANFROST_KBASE_GL_DEFAULT");
+      if (def && strcmp(def, "zink") == 0)
+         return false;
+      return true;
+   }
+#endif
 #ifdef HAVE_PANFROST_VDRM
    if (caps->context_type != VIRTGPU_DRM_CONTEXT_PANFROST)
       return false;

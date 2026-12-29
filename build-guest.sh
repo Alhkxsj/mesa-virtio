@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # One-click build & multi-distro packaging script for virtio-kbase Guest Mesa
-# (PanVK Mali virtio-kbase Vulkan ICD + PanVK-optimized Zink OpenGL/EGL/GLX).
+# (PanVK Mali virtio-kbase Vulkan ICD + native Gallium Panfrost OpenGL 4.6 + Zink fallback).
 #
-# Uses two separate Meson builds (PanVK + LLVM-free Zink) so runtime shared
-# objects have zero libLLVM / libdisplay-info SONAME lock-in across distros.
+# Uses two separate Meson builds (PanVK + LLVM-free Gallium Panfrost/Zink) so runtime
+# shared objects have zero libLLVM / libdisplay-info SONAME lock-in across distros.
 #
 # Usage:
 #   ./build-guest.sh                     # Build Vulkan + Zink and package all formats into dist/
@@ -67,8 +67,8 @@ if [[ "$ARCH" != "aarch64" && "$ARCH" != "arm64" ]]; then
 fi
 
 PANVK_BUILD="$BUILD_DIR/panvk"
-ZINK_BUILD="$BUILD_DIR/zink"
-ZINK_PREFIX="/opt/virtio-kbase/zink"
+GL_BUILD="$BUILD_DIR/gl"
+GL_PREFIX="/opt/virtio-kbase/gl"
 
 if [[ "$CLEAN" == 1 ]]; then
   rm -rf "$BUILD_DIR"
@@ -93,17 +93,28 @@ if [[ ! -f "$PANVK_BUILD/build.ninja" ]]; then
     -Dbuild-tests=false \
     -Dwrap_mode=nodownload
 fi
-ninja -C "$PANVK_BUILD" -j"$JOBS" src/panfrost/vulkan/libvulkan_panfrost.so
+ninja -C "$PANVK_BUILD" -j"$JOBS" \
+  src/panfrost/vulkan/libvulkan_panfrost.so \
+  src/compiler/clc/mesa_clc \
+  src/compiler/spirv/vtn_bindgen2 \
+  src/panfrost/clc/panfrost_compile
 
-# Pass 2: PanVK-optimized Zink (EGL/GLX/GBM) built with -Dllvm=disabled for cross-distro portability
+# Pass 2: Native Gallium Panfrost (OpenGL 4.6 / GLES 3.2 on Valhall virtio-kbase CSF)
+# + optional Zink fallback (EGL/GLX/GBM), reusing Pass 1 precomp tools with -Dllvm=disabled
+# for zero libLLVM runtime dependency across distros.
 if [[ "$VULKAN_ONLY" == 0 ]]; then
-  if [[ ! -f "$ZINK_BUILD/build.ninja" ]]; then
-    meson setup "$ZINK_BUILD" "$SCRIPT_DIR" \
+  CLC_TOOLS_PATH="$PANVK_BUILD/src/compiler/clc:$PANVK_BUILD/src/compiler/spirv:$PANVK_BUILD/src/panfrost/clc"
+  if [[ ! -f "$GL_BUILD/build.ninja" ]]; then
+    PATH="$CLC_TOOLS_PATH:$PATH" meson setup "$GL_BUILD" "$SCRIPT_DIR" \
       --buildtype=release \
-      --prefix="$ZINK_PREFIX" \
+      --prefix="$GL_PREFIX" \
       --libdir=lib \
       -Dvulkan-drivers= \
-      -Dgallium-drivers=zink \
+      -Dgallium-drivers=panfrost,zink \
+      -Dpanfrost-kmds=kbase \
+      -Dpanfrost-virtio=true \
+      -Dmesa-clc=system \
+      -Dprecomp-compiler=system \
       -Dllvm=disabled \
       -Ddraw-use-llvm=false \
       -Degl=enabled \
@@ -117,7 +128,7 @@ if [[ "$VULKAN_ONLY" == 0 ]]; then
       -Dbuild-tests=false \
       -Dwrap_mode=nodownload
   fi
-  ninja -C "$ZINK_BUILD" -j"$JOBS"
+  PATH="$CLC_TOOLS_PATH:$PATH" ninja -C "$GL_BUILD" -j"$JOBS"
 fi
 
 if [[ "$BUILD_ONLY" == 1 ]]; then
@@ -148,15 +159,16 @@ cat > "$STAGE/etc/vulkan/icd.d/panfrost_icd.aarch64.json" <<'EOF'
 EOF
 
 if [[ "$VULKAN_ONLY" == 0 ]]; then
-  DESTDIR="$STAGE" meson install -C "$ZINK_BUILD" --no-rebuild
-  rm -rf "$STAGE$ZINK_PREFIX/include" "$STAGE$ZINK_PREFIX/lib/pkgconfig" "$STAGE$ZINK_PREFIX/share/vulkan"
-  EGL_JSON="$STAGE$ZINK_PREFIX/share/glvnd/egl_vendor.d/50_mesa.json"
+  DESTDIR="$STAGE" meson install -C "$GL_BUILD" --no-rebuild
+  rm -rf "$STAGE$GL_PREFIX/include" "$STAGE$GL_PREFIX/lib/pkgconfig" "$STAGE$GL_PREFIX/share/vulkan"
+  ln -sfn gl "$STAGE/opt/virtio-kbase/zink"
+  EGL_JSON="$STAGE$GL_PREFIX/share/glvnd/egl_vendor.d/50_mesa.json"
   if [[ -f "$EGL_JSON" ]]; then
     cat > "$EGL_JSON" <<'EOF'
 {
     "file_format_version" : "1.0.0",
     "ICD" : {
-        "library_path" : "/opt/virtio-kbase/zink/lib/libEGL_mesa.so.0"
+        "library_path" : "/opt/virtio-kbase/gl/lib/libEGL_mesa.so.0"
     }
 }
 EOF
@@ -177,9 +189,11 @@ fi
 # Auto-detect script shared by systemd user sessions and POSIX login shells.
 # Only activates when PCI 1af4:1050 has BAR4 >= 64 MiB (virtio-gpu-kbase);
 # leaves VirGL / software rendering untouched.
+# Defaults to native Gallium Panfrost OpenGL 4.6 (auto-probed via VIRTGPU_DRM_CONTEXT_KBASE);
+# set MESA_LOADER_DRIVER_OVERRIDE=zink to force Zink fallback.
 cat > "$STAGE/etc/systemd/user-environment-generators/10-virtio-kbase.sh" <<'EOF'
 #!/bin/sh
-# Auto-enable Mali virtio-kbase PanVK + Zink when PCI 1af4:1050 BAR4 >= 64 MiB.
+# Auto-enable Mali virtio-kbase PanVK + native Panfrost OpenGL 4.6 when PCI 1af4:1050 BAR4 >= 64 MiB.
 IS_KBASE=0
 for d in /sys/bus/pci/devices/*; do
   [ -r "$d/vendor" ] || continue
@@ -201,15 +215,14 @@ if [ "$IS_KBASE" = "1" ]; then
   CACHE_DIR="/tmp/mesa-shader-cache-$(id -u)"
   mkdir -p "$CACHE_DIR" 2>/dev/null || true
   echo "MESA_SHADER_CACHE_DIR=$CACHE_DIR"
-  echo "MESA_LOADER_DRIVER_OVERRIDE=zink"
   echo "ZINK_DESCRIPTORS=lazy"
-  if [ -d /opt/virtio-kbase/zink/lib ]; then
-    ZLIB=/opt/virtio-kbase/zink/lib
-    echo "LD_LIBRARY_PATH=${ZLIB}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    echo "LIBGL_DRIVERS_PATH=$ZLIB/dri"
-    echo "GBM_BACKENDS_PATH=$ZLIB/gbm"
-    if [ -f /opt/virtio-kbase/zink/share/glvnd/egl_vendor.d/50_mesa.json ]; then
-      echo "__EGL_VENDOR_LIBRARY_FILENAMES=/opt/virtio-kbase/zink/share/glvnd/egl_vendor.d/50_mesa.json"
+  if [ -d /opt/virtio-kbase/gl/lib ]; then
+    GLIB=/opt/virtio-kbase/gl/lib
+    echo "LD_LIBRARY_PATH=${GLIB}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    echo "LIBGL_DRIVERS_PATH=$GLIB/dri"
+    echo "GBM_BACKENDS_PATH=$GLIB/gbm"
+    if [ -f /opt/virtio-kbase/gl/share/glvnd/egl_vendor.d/50_mesa.json ]; then
+      echo "__EGL_VENDOR_LIBRARY_FILENAMES=/opt/virtio-kbase/gl/share/glvnd/egl_vendor.d/50_mesa.json"
     fi
   fi
 fi
@@ -217,7 +230,7 @@ EOF
 chmod 0755 "$STAGE/etc/systemd/user-environment-generators/10-virtio-kbase.sh"
 
 cat > "$STAGE/etc/profile.d/virtio-kbase.sh" <<'EOF'
-# Auto-enable Mali virtio-kbase PanVK + Zink on login shells / non-systemd distros.
+# Auto-enable Mali virtio-kbase PanVK + native Panfrost OpenGL 4.6 on login shells.
 _vkbase_detect() {
   for d in /sys/bus/pci/devices/*; do
     [ -r "$d/vendor" ] || continue
@@ -240,17 +253,16 @@ if _vkbase_detect; then
   _vkbase_cache="/tmp/mesa-shader-cache-$(id -u)"
   mkdir -p "$_vkbase_cache" 2>/dev/null || true
   export MESA_SHADER_CACHE_DIR="$_vkbase_cache"
-  export MESA_LOADER_DRIVER_OVERRIDE=zink
   export ZINK_DESCRIPTORS=lazy
-  if [ -d /opt/virtio-kbase/zink/lib ]; then
+  if [ -d /opt/virtio-kbase/gl/lib ]; then
     case ":${LD_LIBRARY_PATH:-}:" in
-      *":/opt/virtio-kbase/zink/lib:"*) ;;
-      *) export LD_LIBRARY_PATH="/opt/virtio-kbase/zink/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+      *":/opt/virtio-kbase/gl/lib:"*) ;;
+      *) export LD_LIBRARY_PATH="/opt/virtio-kbase/gl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
     esac
-    export LIBGL_DRIVERS_PATH=/opt/virtio-kbase/zink/lib/dri
-    export GBM_BACKENDS_PATH=/opt/virtio-kbase/zink/lib/gbm
-    if [ -f /opt/virtio-kbase/zink/share/glvnd/egl_vendor.d/50_mesa.json ]; then
-      export __EGL_VENDOR_LIBRARY_FILENAMES=/opt/virtio-kbase/zink/share/glvnd/egl_vendor.d/50_mesa.json
+    export LIBGL_DRIVERS_PATH=/opt/virtio-kbase/gl/lib/dri
+    export GBM_BACKENDS_PATH=/opt/virtio-kbase/gl/lib/gbm
+    if [ -f /opt/virtio-kbase/gl/share/glvnd/egl_vendor.d/50_mesa.json ]; then
+      export __EGL_VENDOR_LIBRARY_FILENAMES=/opt/virtio-kbase/gl/share/glvnd/egl_vendor.d/50_mesa.json
     fi
   fi
   unset _vkbase_cache

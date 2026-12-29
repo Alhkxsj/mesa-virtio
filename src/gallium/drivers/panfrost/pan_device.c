@@ -78,9 +78,10 @@ panfrost_open_device(void *memctx, int fd, struct panfrost_device *dev)
          goto err_free_kmod_dev;
 
       const char *dvfs_opt = getenv("PANFROST_KBASE_DVFS");
-      if (!dvfs_opt || (strcmp(dvfs_opt, "0") != 0 &&
-                        strcmp(dvfs_opt, "none") != 0 &&
-                        strcmp(dvfs_opt, "off") != 0)) {
+      if (!kbase_kmod_dev_virtio(dev->kmod.dev) &&
+          (!dvfs_opt || (strcmp(dvfs_opt, "0") != 0 &&
+                         strcmp(dvfs_opt, "none") != 0 &&
+                         strcmp(dvfs_opt, "off") != 0))) {
          const char *kbase_dev_path = getenv("PANFROST_KBASE_DEVICE");
          if (!kbase_dev_path || !*kbase_dev_path)
             kbase_dev_path = getenv("PANVK_KBASE_DEVICE");
