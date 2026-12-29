@@ -199,7 +199,7 @@ GENX(jm_submit_batch)(struct panfrost_batch *batch)
     * might result in tiler heap corruption.
     */
    if (has_tiler)
-      pthread_mutex_lock(&dev->submit_lock);
+      simple_mtx_lock(&dev->submit_lock);
 
    if (has_draws) {
       ret = jm_submit_jc(batch, batch->jm.jobs.vtc_jc.first_job, reqs,
@@ -218,7 +218,7 @@ GENX(jm_submit_batch)(struct panfrost_batch *batch)
 
 done:
    if (has_tiler)
-      pthread_mutex_unlock(&dev->submit_lock);
+      simple_mtx_unlock(&dev->submit_lock);
 
    return ret;
 }

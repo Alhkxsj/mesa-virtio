@@ -9,6 +9,7 @@ param(
     [string]$PrecompDir,
     [string]$BuildDir = "",
     [string]$OutDir = "",
+    [switch]$WithWgl,
     [switch]$Clean
 )
 
@@ -138,7 +139,10 @@ cpu = 'aarch64'
 endian = 'little'
 "@ | Set-Content -Path $crossFile -Encoding UTF8
 
-$mesonBuild = Join-Path $BuildDir "meson"
+$galliumDrivers = if ($WithWgl) { "panfrost" } else { "" }
+$enableGl = if ($WithWgl) { "true" } else { "false" }
+$buildName = if ($WithWgl) { "meson-wgl" } else { "meson" }
+$mesonBuild = Join-Path $BuildDir $buildName
 if (-not (Test-Path (Join-Path $mesonBuild "build.ninja"))) {
     meson setup $mesonBuild $ScriptDir `
         --cross-file $crossFile `
@@ -149,25 +153,59 @@ if (-not (Test-Path (Join-Path $mesonBuild "build.ninja"))) {
         -Dvulkan-drivers=panfrost `
         -Dpanfrost-kmds=kbase `
         -Dpanfrost-virtio=true `
-        -Dgallium-drivers= `
+        "-Dgallium-drivers=$galliumDrivers" `
         -Dmesa-clc=system `
         -Dprecomp-compiler=system `
         -Dllvm=disabled `
+        -Ddraw-use-llvm=false `
         -Dshared-glapi=disabled `
         -Degl=disabled `
         -Dglx=disabled `
         -Dgbm=disabled `
-        -Dopengl=false `
+        "-Dopengl=$enableGl" `
         -Dgles1=disabled `
         -Dgles2=disabled `
         -Dplatforms=windows `
         -Dzstd=disabled `
         -Dbuild-tests=false
+    if ($LASTEXITCODE -ne 0) { throw "Meson setup failed" }
+}
+
+if ($WithWgl) {
+    $target = "src/gallium/targets/wgl/libgallium_wgl.dll"
+    $glTarget = "src/gallium/targets/libgl-gdi/opengl32.dll"
+    ninja -C $mesonBuild -k 8 $target $glTarget
+    if ($LASTEXITCODE -ne 0) { throw "WGL build failed" }
+    $wgl = Join-Path $mesonBuild $target
+    $headers = & dumpbin /nologo /headers $wgl | Out-String
+    $exports = & dumpbin /nologo /exports $wgl | Out-String
+    if ($headers -notmatch 'machine \(ARM64\)' -or
+        $exports -notmatch '\bDrvCreateContext\b' -or
+        $exports -notmatch '\bDrvSwapBuffers\b') {
+        throw "WGL ARM64 architecture or ICD export check failed"
+    }
+    $gl = Join-Path $mesonBuild $glTarget
+    $glHeaders = & dumpbin /nologo /headers $gl | Out-String
+    $glExports = & dumpbin /nologo /exports $gl | Out-String
+    if ($glHeaders -notmatch 'AA64 machine \(ARM64\)' -or
+        $glExports -notmatch '\bwglCreateContext\b' -or
+        $glExports -notmatch '\bglReadPixels\b') {
+        throw "OpenGL ARM64 architecture or export check failed"
+    }
+    $glDir = Join-Path $OutDir "opengl"
+    New-Item -ItemType Directory -Force -Path $glDir | Out-Null
+    $smoke = Join-Path $ScriptDir "src/gallium/targets/libgl-gdi/tests/panfrost_smoke.c"
+    $obj = Join-Path $mesonBuild "panfrost_smoke.obj"
+    $exe = Join-Path $glDir "panfrost_smoke.exe"
+    & $clangCl --target=aarch64-pc-windows-msvc /nologo /std:c11 /MT /O2 $smoke "/Fo$obj" "/Fe$exe" /link opengl32.lib user32.lib gdi32.lib
+    if ($LASTEXITCODE -ne 0) { throw "WGL smoke test build failed" }
+    Copy-Item -Force $gl,$wgl $glDir
 }
 
 ninja -C $mesonBuild `
     src/panfrost/vulkan/vulkan_panfrost.dll `
     src/panfrost/vulkan/panfrost_icd.aarch64.json
+if ($LASTEXITCODE -ne 0) { throw "PanVK build failed" }
 
 Copy-Item -Force (Join-Path $mesonBuild "src/panfrost/vulkan/vulkan_panfrost.dll") (Join-Path $OutDir "vulkan_panfrost.dll")
 $icdJsonPath = Join-Path $OutDir "panfrost_icd.aarch64.json"

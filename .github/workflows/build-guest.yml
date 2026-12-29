@@ -145,12 +145,20 @@ jobs:
           $binDir = $exe.DirectoryName
           "$binDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & $exe.FullName --version
-      - name: Build Windows ARM64 vulkan_panfrost.dll
+      - name: Build Windows ARM64 vulkan_panfrost.dll and libgallium_wgl.dll
         shell: pwsh
-        run: .\build-win-arm64.ps1 -PrecompDir .\precomp -OutDir .\dist-win-arm64
+        run: .\build-win-arm64.ps1 -PrecompDir .\precomp -OutDir .\dist-win-arm64 -WithWgl
       - uses: actions/upload-artifact@v7
         with:
           name: virtio-kbase-win-arm64-panvk
-          path: dist-win-arm64/*
+          path: |
+            dist-win-arm64/vulkan_panfrost.dll
+            dist-win-arm64/panfrost_icd.aarch64.json
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: virtio-kbase-win-arm64-panfrost-wgl
+          path: dist-win-arm64/opengl/*
           if-no-files-found: error
           retention-days: 14

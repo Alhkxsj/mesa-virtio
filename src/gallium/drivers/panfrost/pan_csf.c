@@ -23,12 +23,14 @@
 #ifdef HAVE_PAN_KMOD_KBASE
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <unistd.h>
+#include "panvk_kbase_dvfs.h"
+#include "util/libsync.h"
+#endif
 #include "kmod/kbase_csf.h"
 #include "kmod/kbase_kmod.h"
-#include "panvk_kbase_dvfs.h"
 #include "util/cache_ops.h"
-#include "util/libsync.h"
 #endif
 
 #if PAN_ARCH < 10
@@ -42,7 +44,11 @@ csf_get_csif_props(const struct panfrost_device *dev)
    if (panfrost_is_kbase(dev))
       return &dev->kmod.kbase_csif;
 #endif
+#ifdef _WIN32
+   return NULL;
+#else
    return panthor_kmod_get_csif_props(dev->kmod.dev);
+#endif
 }
 
 static struct cs_buffer
@@ -546,6 +552,7 @@ GENX(csf_init_batch)(struct panfrost_batch *batch)
    return 0;
 }
 
+#ifndef _WIN32
 static void
 csf_prepare_qsubmit(struct panfrost_context *ctx,
                     struct drm_panthor_queue_submit *submit, uint8_t queue,
@@ -592,6 +599,7 @@ csf_submit_gsubmit(struct panfrost_context *ctx,
 
    return 0;
 }
+#endif
 
 static int
 csf_emit_batch_end(struct panfrost_batch *batch)
@@ -705,6 +713,7 @@ csf_emit_batch_end(struct panfrost_batch *batch)
    return 0;
 }
 
+#ifndef _WIN32
 static int
 csf_submit_collect_wait_ops(struct panfrost_batch *batch,
                             struct util_dynarray *syncops,
@@ -838,6 +847,7 @@ csf_attach_sync_points(struct panfrost_batch *batch, uint32_t vm_sync_handle,
    return pan_kmod_sync_transfer(dev->kmod.dev, ctx->syncobj, 0,
                                  vm_sync_handle, vm_sync_signal_point, 0);
 }
+#endif /* !_WIN32 */
 
 static void
 update_reset_status(struct panfrost_context *ctx,
@@ -886,6 +896,9 @@ csf_sync_ctx_state(struct panfrost_context *ctx)
    }
 #endif
 
+#ifdef _WIN32
+   return PIPE_NO_RESET;
+#else
    struct drm_panthor_group_get_state state = {
       .group_handle = ctx->csf.group_handle,
    };
@@ -926,6 +939,7 @@ csf_sync_ctx_state(struct panfrost_context *ctx)
    update_reset_status(ctx, reset_status);
 
    return reset_status;
+#endif
 }
 
 static void
@@ -941,6 +955,7 @@ csf_check_ctx_state_and_reinit(struct panfrost_context *ctx)
    panfrost_context_reinit(ctx);
 }
 
+#ifndef _WIN32
 static void
 csf_submit_wait_and_dump(struct panfrost_batch *batch,
                          const struct drm_panthor_group_submit *gsubmit,
@@ -996,6 +1011,7 @@ csf_submit_wait_and_dump(struct panfrost_batch *batch,
       abort();
    }
 }
+#endif /* !_WIN32 */
 
 #ifdef HAVE_PAN_KMOD_KBASE
 static int
@@ -1119,12 +1135,16 @@ GENX(csf_submit_batch)(struct panfrost_batch *batch)
 #ifdef HAVE_PAN_KMOD_KBASE
    if (panfrost_is_kbase(dev)) {
       uint64_t target = 0;
+      if (p_atomic_read(&dev->shader_upload_failed))
+         return EIO;
 
+#ifndef _WIN32
       if (ctx->in_sync_fd >= 0) {
          sync_wait(ctx->in_sync_fd, -1);
          close(ctx->in_sync_fd);
          ctx->in_sync_fd = -1;
       }
+#endif
 
       if (!ctx->is_noop) {
          bool needs_pre_flush = false;
@@ -1145,8 +1165,10 @@ GENX(csf_submit_batch)(struct panfrost_batch *batch)
       }
 
       if (!ret && !ctx->is_noop) {
+#ifndef _WIN32
          if (dev->kmod.kbase_dvfs)
             panvk_kbase_dvfs_notify_active(dev->kmod.kbase_dvfs);
+#endif
 
          if (dev->debug & (PAN_DBG_TRACE | PAN_DBG_SYNC)) {
             ASSERTED int wret = kbase_csf_wait(&ctx->csf.kbase_queue, 1,
@@ -1209,6 +1231,9 @@ GENX(csf_submit_batch)(struct panfrost_batch *batch)
    }
 #endif
 
+#ifdef _WIN32
+   return -ENOSYS;
+#else
    uint32_t vm_sync_handle = panthor_kmod_vm_sync_handle(dev->kmod.vm);
    struct util_dynarray syncops;
 
@@ -1252,6 +1277,7 @@ GENX(csf_submit_batch)(struct panfrost_batch *batch)
 out_free_syncops:
    util_dynarray_fini(&syncops);
    return ret;
+#endif
 }
 
 static uint64_t
@@ -2471,6 +2497,7 @@ GENX(csf_launch_draw_fullscreen)(struct panfrost_batch *batch,
 
 #define POSITION_FIFO_SIZE (64 * 1024)
 
+#ifndef _WIN32
 static enum drm_panthor_group_priority
 get_panthor_group_priority(struct panfrost_context *ctx)
 {
@@ -2483,6 +2510,7 @@ get_panthor_group_priority(struct panfrost_context *ctx)
 
    return PANTHOR_GROUP_PRIORITY_MEDIUM;
 }
+#endif
 
 static enum pipe_reset_status
 get_device_reset_status(struct pipe_context *pctx)
@@ -2686,10 +2714,12 @@ csf_kbase_init_context(struct panfrost_context *ctx)
    ctx->csf.reset_status = PIPE_NO_RESET;
    ctx->base.get_device_reset_status = get_device_reset_status;
    ctx->csf.is_init = true;
+#ifndef _WIN32
    if (dev->kmod.kbase_dvfs)
       panvk_kbase_dvfs_register_queue(dev->kmod.kbase_dvfs,
                                       ctx->csf.kbase_queue,
                                       csf_kbase_queue_is_busy);
+#endif
    return 0;
 
 err_kbase_submit:
@@ -2736,6 +2766,10 @@ GENX(csf_init_context)(struct panfrost_context *ctx)
       return csf_kbase_init_context(ctx);
 #endif
 
+#ifdef _WIN32
+   (void)screen;
+   return -1;
+#else
    struct drm_panthor_queue_create qc[] = {{
       .priority = 1,
       .ringbuf_size = 64 * 1024,
@@ -2896,6 +2930,7 @@ err_tiler_heap:
                   &gd);
 err_group_create:
    return -1;
+#endif
 }
 
 void
@@ -2920,9 +2955,11 @@ GENX(csf_cleanup_context)(struct panfrost_context *ctx)
       }
 
       if (ctx->csf.kbase_queue) {
+#ifndef _WIN32
          if (dev->kmod.kbase_dvfs)
             panvk_kbase_dvfs_unregister_queue(dev->kmod.kbase_dvfs,
                                               ctx->csf.kbase_queue);
+#endif
          kbase_csf_queue_stop(ctx->csf.kbase_queue);
          kbase_csf_queue_unref(ctx->csf.kbase_queue);
          ctx->csf.kbase_queue = NULL;
@@ -2963,6 +3000,9 @@ GENX(csf_cleanup_context)(struct panfrost_context *ctx)
    }
 #endif
 
+#ifdef _WIN32
+   ctx->csf.is_init = false;
+#else
    struct drm_panthor_tiler_heap_destroy thd = {
       .handle = ctx->csf.heap.handle,
    };
@@ -2991,6 +3031,7 @@ GENX(csf_cleanup_context)(struct panfrost_context *ctx)
    panfrost_bo_unreference(ctx->csf.tiler_oom_handler.cs_bo);
    panfrost_bo_unreference(ctx->csf.tiler_oom_handler.save_bo);
    ctx->csf.is_init = false;
+#endif
 }
 
 void

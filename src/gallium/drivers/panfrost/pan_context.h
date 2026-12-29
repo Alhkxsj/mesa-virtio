@@ -8,7 +8,9 @@
 
 #define _LARGEFILE64_SOURCE 1
 #include <assert.h>
+#ifndef _WIN32
 #include <sys/mman.h>
+#endif
 #include "pan_mod_conv_cso.h"
 #include "pan_blend_cso.h"
 #include "pan_earlyzs.h"

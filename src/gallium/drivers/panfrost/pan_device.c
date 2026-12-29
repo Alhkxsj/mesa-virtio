@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+#ifndef _WIN32
 #include <xf86drm.h>
+#endif
 
 #include "drm-uapi/panfrost_drm.h"
 #include "util/hash_table.h"
@@ -22,7 +24,9 @@
 #include <string.h>
 #include "kmod/kbase_csf.h"
 #include "kmod/kbase_kmod.h"
+#ifndef _WIN32
 #include "panvk_kbase_dvfs.h"
+#endif
 #endif
 
 /* DRM_PANFROST_PARAM_TEXTURE_FEATURES0 will return a bitmask of supported
@@ -41,13 +45,21 @@ panfrost_open_device(void *memctx, int fd, struct panfrost_device *dev)
 {
    dev->memctx = memctx;
 
-   dev->kmod.dev = pan_kmod_dev_create(fd, PAN_KMOD_DEV_FLAG_OWNS_FD, NULL);
+   dev->kmod.dev = pan_kmod_dev_create(
+      fd, fd >= 0 ? PAN_KMOD_DEV_FLAG_OWNS_FD : 0, NULL);
    if (!dev->kmod.dev) {
-      close(fd);
+#ifndef _WIN32
+      if (fd >= 0)
+         close(fd);
+#endif
       return -1;
    }
 
    dev->arch = pan_arch(dev->kmod.dev->props.gpu_id);
+#ifdef _WIN32
+   if (dev->arch < 10)
+      goto err_free_kmod_dev;
+#endif
    dev->core_count = pan_query_core_count(&dev->kmod.dev->props);
    dev->model = pan_get_model(dev->kmod.dev->props.gpu_id,
                               dev->kmod.dev->props.gpu_variant,
@@ -77,6 +89,7 @@ panfrost_open_device(void *memctx, int fd, struct panfrost_device *dev)
       if (kbase_kmod_jit_init(dev->kmod.dev, 1ull << 25, 1ull << 25, 255))
          goto err_free_kmod_dev;
 
+#ifndef _WIN32
       const char *dvfs_opt = getenv("PANFROST_KBASE_DVFS");
       if (!kbase_kmod_dev_virtio(dev->kmod.dev) &&
           (!dvfs_opt || (strcmp(dvfs_opt, "0") != 0 &&
@@ -91,6 +104,7 @@ panfrost_open_device(void *memctx, int fd, struct panfrost_device *dev)
             panvk_kbase_dvfs_create(kbase_dev_path,
                                     panfrost_device_gpu_prod_id(dev));
       }
+#endif
    } else
 #endif
    {
@@ -124,7 +138,10 @@ panfrost_open_device(void *memctx, int fd, struct panfrost_device *dev)
 
    util_sparse_array_init(&dev->bo_map, sizeof(struct panfrost_bo), 512);
 
-   pthread_mutex_init(&dev->bo_cache.lock, NULL);
+   simple_mtx_init(&dev->shader_upload_lock, mtx_plain);
+   simple_mtx_init(&dev->submit_lock, mtx_plain);
+   simple_mtx_init(&dev->bo_map_lock, mtx_plain);
+   simple_mtx_init(&dev->bo_cache.lock, mtx_plain);
    list_inithead(&dev->bo_cache.lru);
 
    for (unsigned i = 0; i < ARRAY_SIZE(dev->bo_cache.buckets); ++i)
@@ -148,46 +165,22 @@ panfrost_open_device(void *memctx, int fd, struct panfrost_device *dev)
       dev->tiler_heap = panfrost_bo_create(
          dev, 128 * 1024 * 1024, PAN_BO_INVISIBLE | PAN_BO_GROWABLE, "Tiler heap");
       if (!dev->tiler_heap)
-         goto err_free_kmod_dev;
+         goto err_close_device;
    }
-
-   pthread_mutex_init(&dev->submit_lock, NULL);
 
    /* Done once on init */
    dev->sample_positions = panfrost_bo_create(
       dev, pan_sample_positions_buffer_size(), 0, "Sample positions");
    if (!dev->sample_positions)
-      goto err_free_kmod_dev;
+      goto err_close_device;
 
    pan_upload_sample_positions(dev->sample_positions->ptr.cpu);
    return 0;
 
 err_free_kmod_dev:
-   if (dev->decode_ctx)
-      pandecode_destroy_context(dev->decode_ctx);
-
-   panfrost_bo_unreference(dev->tiler_heap);
-   panfrost_bo_unreference(dev->sample_positions);
-
-#if defined(HAVE_PAN_KMOD_KBASE)
-   if (dev->kmod.kbase_dvfs) {
-      panvk_kbase_dvfs_destroy(dev->kmod.kbase_dvfs);
-      dev->kmod.kbase_dvfs = NULL;
-   }
-   if (dev->kmod.kbase_csf) {
-      kbase_csf_context_unref(dev->kmod.kbase_csf);
-      dev->kmod.kbase_csf = NULL;
-      dev->kmod.vm = NULL;
-      dev->kmod.dev = NULL;
-      return -1;
-   }
-#endif
-
-   if (dev->kmod.vm)
-      pan_kmod_vm_destroy(dev->kmod.vm);
-
-   pan_kmod_dev_destroy(dev->kmod.dev);
-   dev->kmod.dev = NULL;
+   dev->model = NULL;
+err_close_device:
+   panfrost_close_device(dev);
    return -1;
 }
 
@@ -198,19 +191,25 @@ panfrost_close_device(struct panfrost_device *dev)
     * we will have early-exited the device open.
     */
    if (dev->model) {
-      pthread_mutex_destroy(&dev->submit_lock);
+      simple_mtx_destroy(&dev->shader_upload_lock);
+      simple_mtx_destroy(&dev->submit_lock);
       panfrost_bo_unreference(dev->tiler_heap);
       panfrost_bo_unreference(dev->sample_positions);
       panfrost_bo_cache_evict_all(dev);
-      pthread_mutex_destroy(&dev->bo_cache.lock);
+      if (dev->decode_ctx)
+         pandecode_destroy_context(dev->decode_ctx);
+      simple_mtx_destroy(&dev->bo_cache.lock);
+      simple_mtx_destroy(&dev->bo_map_lock);
       util_sparse_array_finish(&dev->bo_map);
    }
 
-#if defined(HAVE_PAN_KMOD_KBASE)
+#if defined(HAVE_PAN_KMOD_KBASE) && !defined(_WIN32)
    if (dev->kmod.kbase_dvfs) {
       panvk_kbase_dvfs_destroy(dev->kmod.kbase_dvfs);
       dev->kmod.kbase_dvfs = NULL;
    }
+#endif
+#if defined(HAVE_PAN_KMOD_KBASE)
    if (dev->kmod.kbase_csf) {
       kbase_csf_context_unref(dev->kmod.kbase_csf);
       dev->kmod.kbase_csf = NULL;

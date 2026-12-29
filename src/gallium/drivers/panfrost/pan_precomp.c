@@ -70,14 +70,10 @@ panfrost_precomp_shader_create(
    };
    res->local_size = local_dim;
 
-   struct pan_ptr bin =
-      pan_pool_alloc_aligned(cache->bin_pool, info->binary_size, 64);
-
-   if (!bin.gpu)
+   res->code_ptr =
+      panfrost_upload_binary(cache->bin_pool, binary, info->binary_size, 64);
+   if (!res->code_ptr)
       goto err;
-
-   memcpy(bin.cpu, binary, info->binary_size);
-   res->code_ptr = bin.gpu;
 
 #if PAN_ARCH <= 7
    struct pan_ptr rsd = pan_pool_alloc_desc(cache->desc_pool, RENDERER_STATE);
@@ -86,7 +82,7 @@ panfrost_precomp_shader_create(
       goto err;
 
    pan_cast_and_pack(rsd.cpu, RENDERER_STATE, cfg) {
-      pan_shader_prepare_rsd(&res->info, bin.gpu, &cfg);
+      pan_shader_prepare_rsd(&res->info, res->code_ptr, &cfg);
    }
 
    res->state_ptr = rsd.gpu;

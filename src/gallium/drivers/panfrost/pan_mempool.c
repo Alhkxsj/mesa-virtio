@@ -4,13 +4,19 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <stdlib.h>
+#ifndef _WIN32
 #include <unistd.h>
 #include <sys/mman.h>
+#endif
 
 #include "pan_context.h"
 #include "pan_device.h"
 #include "pan_mempool.h"
 #include "pan_trace.h"
+#ifdef HAVE_PAN_KMOD_KBASE
+#include "kmod/kbase_kmod.h"
+#endif
 
 /* Knockoff u_upload_mgr. Uploads wherever we left off, allocating new entries
  * when needed.
@@ -124,7 +130,7 @@ panfrost_pool_alloc_aligned(struct panfrost_pool *pool, size_t sz,
    struct panfrost_bo *bo = pool->transient_bo;
    unsigned offset = ALIGN_POT(pool->transient_offset, alignment);
 
-#ifdef PAN_DBG_OVERFLOW
+#if defined(PAN_DBG_OVERFLOW) && !defined(_WIN32)
    if (unlikely(pool->dev->debug & PAN_DBG_OVERFLOW) &&
        !(pool->create_flags & PAN_BO_INVISIBLE)) {
       uint64_t page_size = 0;
@@ -173,7 +179,7 @@ panfrost_pool_alloc_aligned(struct panfrost_pool *pool, size_t sz,
 
    /* The first 32MB are reserved, so pick a dumb address from there. */
    if (dev->fault_injection_rate &&
-       !(random() % dev->fault_injection_rate)) {
+       !(rand() % dev->fault_injection_rate)) {
       ret.gpu =
          0x1a7af00ull & ~((uint64_t)util_next_power_of_two(alignment) - 1);
    }
@@ -181,3 +187,29 @@ panfrost_pool_alloc_aligned(struct panfrost_pool *pool, size_t sz,
    return ret;
 }
 PAN_POOL_ALLOCATOR(struct panfrost_pool, panfrost_pool_alloc_aligned)
+
+uint64_t
+panfrost_upload_binary(struct pan_pool *base, const void *data, size_t size,
+                       unsigned alignment)
+{
+   struct panfrost_pool *pool = to_panfrost_pool(base);
+   struct panfrost_device *dev = pool->dev;
+   assert(pool->create_flags & PAN_BO_EXECUTE);
+
+   if (pool->owned)
+      simple_mtx_lock(&dev->shader_upload_lock);
+   uint64_t gpu = pan_pool_upload_aligned(base, data, size, alignment);
+#ifdef HAVE_PAN_KMOD_KBASE
+   if (gpu && panfrost_is_kbase(dev) && kbase_kmod_dev_virtio(dev->kmod.dev)) {
+      struct panfrost_bo *bo = pool->transient_bo;
+      if (kbase_kmod_bo_sync(bo->kmod_bo, gpu - bo->ptr.gpu, size,
+                             PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH)) {
+         mesa_loge("panfrost: shader upload failed: %s", strerror(errno));
+         p_atomic_set(&dev->shader_upload_failed, 1);
+      }
+   }
+#endif
+   if (pool->owned)
+      simple_mtx_unlock(&dev->shader_upload_lock);
+   return gpu;
+}

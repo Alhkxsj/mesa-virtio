@@ -75,6 +75,9 @@ panfrost_fence_finish(struct pipe_screen *pscreen, struct pipe_context *ctx,
    }
 #endif
 
+#ifdef _WIN32
+   return false;
+#else
    uint64_t abs_timeout = os_time_get_absolute_timeout(timeout);
    if (abs_timeout == OS_TIMEOUT_INFINITE)
       abs_timeout = INT64_MAX;
@@ -84,6 +87,7 @@ panfrost_fence_finish(struct pipe_screen *pscreen, struct pipe_context *ctx,
 
    fence->signaled = (ret >= 0);
    return fence->signaled;
+#endif
 }
 
 int
@@ -148,7 +152,6 @@ struct pipe_fence_handle *
 panfrost_fence_create(struct panfrost_context *ctx)
 {
    struct panfrost_device *dev = pan_device(ctx->base.screen);
-   int fd = -1, ret;
 
 #ifdef HAVE_PAN_KMOD_KBASE
    if (panfrost_is_kbase(dev)) {
@@ -169,6 +172,10 @@ panfrost_fence_create(struct panfrost_context *ctx)
    }
 #endif
 
+#ifdef _WIN32
+   return NULL;
+#else
+   int fd = -1, ret;
    /* Snapshot the last rendering out fence. We'd rather have another
     * syncobj instead of a sync file, but this is all we get.
     * (HandleToFD/FDToHandle just gives you another syncobj ID for the
@@ -186,4 +193,5 @@ panfrost_fence_create(struct panfrost_context *ctx)
    close(fd);
 
    return f;
+#endif
 }

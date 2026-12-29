@@ -14,6 +14,7 @@
 #include "pan_fb_preload.h"
 #include "pan_jc.h"
 #include "pan_pool.h"
+#include "pan_mempool.h"
 #include "pan_shader.h"
 #include "pan_texture.h"
 #include "pan_trace.h"
@@ -315,7 +316,7 @@ pan_preload_get_blend_shaders(struct pan_fb_preload_cache *cache,
             },
       };
 
-      pthread_mutex_lock(&cache->blend_shader_cache->lock);
+      simple_mtx_lock(&cache->blend_shader_cache->lock);
       struct pan_blend_shader *b = GENX(pan_blend_get_shader_locked)(
          cache->blend_shader_cache, &blend_state,
          preload_shader->blend_types[i], nir_type_float32, /* unused */
@@ -323,7 +324,7 @@ pan_preload_get_blend_shaders(struct pan_fb_preload_cache *cache,
 
       assert(b->work_reg_count <= 4);
       blend_shaders[i] = b->address;
-      pthread_mutex_unlock(&cache->blend_shader_cache->lock);
+      simple_mtx_unlock(&cache->blend_shader_cache->lock);
    }
 }
 #endif
@@ -376,7 +377,7 @@ static const struct pan_preload_shader_data *
 pan_preload_get_shader(struct pan_fb_preload_cache *cache,
                        const struct pan_preload_shader_key *key)
 {
-   pthread_mutex_lock(&cache->shaders.lock);
+   simple_mtx_lock(&cache->shaders.lock);
    struct hash_entry *he =
       _mesa_hash_table_search(cache->shaders.preload, key);
    struct pan_preload_shader_data *shader = he ? he->data : NULL;
@@ -553,7 +554,7 @@ pan_preload_get_shader(struct pan_fb_preload_cache *cache,
 
    shader->key = *key;
    shader->address =
-      pan_pool_upload_aligned(cache->shaders.pool, binary.data,
+      panfrost_upload_binary(cache->shaders.pool, binary.data,
                               binary.size, PAN_ARCH >= 6 ? 128 : 64);
 
    util_dynarray_fini(&binary);
@@ -570,7 +571,7 @@ pan_preload_get_shader(struct pan_fb_preload_cache *cache,
    _mesa_hash_table_insert(cache->shaders.preload, &shader->key, shader);
 
 out:
-   pthread_mutex_unlock(&cache->shaders.lock);
+   simple_mtx_unlock(&cache->shaders.lock);
    return shader;
 }
 
@@ -652,7 +653,7 @@ pan_preload_get_rsd(struct pan_fb_preload_cache *cache,
       rsd_key.rts[i].array = preload_key.surfaces[i].array;
    }
 
-   pthread_mutex_lock(&cache->rsds.lock);
+   simple_mtx_lock(&cache->rsds.lock);
    struct hash_entry *he =
       _mesa_hash_table_search(cache->rsds.rsds, &rsd_key);
    struct pan_preload_rsd_data *rsd = he ? he->data : NULL;
@@ -691,7 +692,7 @@ pan_preload_get_rsd(struct pan_fb_preload_cache *cache,
    _mesa_hash_table_insert(cache->rsds.rsds, &rsd->key, rsd);
 
 out:
-   pthread_mutex_unlock(&cache->rsds.lock);
+   simple_mtx_unlock(&cache->rsds.lock);
    return rsd->address;
 }
 #endif
@@ -1384,12 +1385,12 @@ GENX(pan_fb_preload_cache_init)(
    cache->model = model;
    cache->shaders.preload = pan_preload_shader_key_table_create(NULL);
    cache->shaders.pool = bin_pool;
-   pthread_mutex_init(&cache->shaders.lock, NULL);
+   simple_mtx_init(&cache->shaders.lock, mtx_plain);
    pan_preload_prefill_preload_shader_cache(cache);
 
    cache->rsds.pool = desc_pool;
    cache->rsds.rsds = pan_preload_rsd_key_table_create(NULL);
-   pthread_mutex_init(&cache->rsds.lock, NULL);
+   simple_mtx_init(&cache->rsds.lock, mtx_plain);
    cache->blend_shader_cache = blend_shader_cache;
 }
 
@@ -1397,7 +1398,7 @@ void
 GENX(pan_fb_preload_cache_cleanup)(struct pan_fb_preload_cache *cache)
 {
    _mesa_hash_table_destroy(cache->shaders.preload, NULL);
-   pthread_mutex_destroy(&cache->shaders.lock);
+   simple_mtx_destroy(&cache->shaders.lock);
    _mesa_hash_table_destroy(cache->rsds.rsds, NULL);
-   pthread_mutex_destroy(&cache->rsds.lock);
+   simple_mtx_destroy(&cache->rsds.lock);
 }

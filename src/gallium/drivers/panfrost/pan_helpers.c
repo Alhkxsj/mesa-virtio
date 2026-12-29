@@ -88,7 +88,7 @@ panfrost_get_index_buffer(struct panfrost_batch *batch,
                           const struct pipe_draw_start_count_bias *draw)
 {
    struct panfrost_resource *rsrc = pan_resource(info->index.resource);
-   off_t offset = draw->start * info->index_size;
+   size_t offset = (size_t)draw->start * info->index_size;
 
    if (!info->has_user_indices) {
       /* Only resources can be directly mapped */

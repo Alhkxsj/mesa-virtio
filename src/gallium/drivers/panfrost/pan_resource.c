@@ -9,7 +9,10 @@
  */
 
 #include <fcntl.h>
+#ifndef _WIN32
 #include <xf86drm.h>
+#endif
+#include "util/u_string.h"
 #include "drm-uapi/drm_fourcc.h"
 
 #include "frontend/winsys_handle.h"
@@ -228,8 +231,10 @@ panfrost_resource_destroy(struct pipe_screen *screen, struct pipe_resource *pt)
    struct panfrost_device *dev = pan_device(screen);
    struct panfrost_resource *rsrc = (struct panfrost_resource *)pt;
 
+#ifndef _WIN32
    if (rsrc->scanout)
       renderonly_scanout_destroy(rsrc->scanout, dev->ro);
+#endif
 
    if (rsrc->shadow_image)
       pipe_resource_reference(
@@ -254,6 +259,7 @@ panfrost_resource_destroy(struct pipe_screen *screen, struct pipe_resource *pt)
    free(rsrc);
 }
 
+#ifndef _WIN32
 static int
 panfrost_resource_import_bo(struct panfrost_resource *rsc,
                             struct panfrost_device *dev, int fd)
@@ -271,6 +277,7 @@ panfrost_resource_import_bo(struct panfrost_resource *rsc,
 
    return 0;
 }
+#endif
 
 static const char *
 panfrost_resource_type_str(struct panfrost_resource *rsrc)
@@ -317,6 +324,7 @@ panfrost_resource_new_label(struct panfrost_resource *rsrc,
    return new_label;
 }
 
+#ifndef _WIN32
 static bool
 strict_import(struct panfrost_device *dev, uint64_t mod,
               enum pipe_format format)
@@ -434,6 +442,7 @@ panfrost_resource_from_handle(struct pipe_screen *pscreen,
 
    return prsc;
 }
+#endif
 
 static void
 panfrost_set_resource_label(UNUSED struct pipe_screen *pscreen,
@@ -458,6 +467,7 @@ panfrost_set_resource_label(UNUSED struct pipe_screen *pscreen,
    free(old_label);
 }
 
+#ifndef _WIN32
 static bool
 panfrost_resource_get_handle(struct pipe_screen *pscreen,
                              struct pipe_context *ctx, struct pipe_resource *pt,
@@ -516,6 +526,7 @@ panfrost_resource_get_handle(struct pipe_screen *pscreen,
 
    return true;
 }
+#endif
 
 static bool
 panfrost_resource_get_param(struct pipe_screen *pscreen,
@@ -1118,6 +1129,7 @@ panfrost_resource_create_with_modifier(struct pipe_screen *screen,
 
    panfrost_resource_setup(screen, so, modifier, template->format, plane_idx);
 
+#ifndef _WIN32
    if (dev->ro && (template->bind & PIPE_BIND_SCANOUT)) {
       struct winsys_handle handle;
 
@@ -1177,7 +1189,9 @@ panfrost_resource_create_with_modifier(struct pipe_screen *screen,
       }
 
       so->plane.base = so->bo->ptr.gpu;
-   } else {
+   } else
+#endif
+   {
       /* We create a BO immediately but don't bother mapping, since we don't
        * care to map e.g. FBOs which the CPU probably won't touch */
       uint32_t flags = PAN_BO_DELAY_MMAP;
@@ -2763,8 +2777,10 @@ panfrost_resource_screen_init(struct pipe_screen *pscreen)
       panfrost_resource_create_with_modifiers;
    pscreen->resource_create = u_transfer_helper_resource_create;
    pscreen->resource_destroy = u_transfer_helper_resource_destroy;
+#ifndef _WIN32
    pscreen->resource_from_handle = panfrost_resource_from_handle;
    pscreen->resource_get_handle = panfrost_resource_get_handle;
+#endif
    pscreen->set_resource_label = panfrost_set_resource_label;
    pscreen->resource_get_param = panfrost_resource_get_param;
    pscreen->transfer_helper = u_transfer_helper_create(

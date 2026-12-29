@@ -8,7 +8,10 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#ifndef _WIN32
 #include <poll.h>
+#include "util/libsync.h"
+#endif
 
 #include "pan_bo.h"
 #include "pan_context.h"
@@ -16,7 +19,6 @@
 
 #include "util/format/u_format.h"
 #include "util/half_float.h"
-#include "util/libsync.h"
 #include "util/macros.h"
 #include "util/u_debug_cb.h"
 #include "util/u_helpers.h"
@@ -34,10 +36,12 @@
 #include "compiler/nir/nir_serialize.h"
 #include "kmod/pan_kmod.h"
 #ifdef HAVE_PAN_KMOD_KBASE
+#ifndef _WIN32
 #include "drm-uapi/dma-buf.h"
+#include "panvk_kbase_dvfs.h"
+#endif
 #include "kmod/kbase_csf.h"
 #include "kmod/kbase_kmod.h"
-#include "panvk_kbase_dvfs.h"
 #include "util/u_debug.h"
 #endif
 #include "decode.h"
@@ -109,6 +113,9 @@ static bool
 panfrost_kbase_async_sync(struct panfrost_context *ctx,
                           struct panfrost_device *dev, struct panfrost_bo *bo)
 {
+#ifdef _WIN32
+   return false;
+#else
    if (kbase_kmod_dev_virtio(dev->kmod.dev))
       return false;
 
@@ -159,6 +166,7 @@ panfrost_kbase_async_sync(struct panfrost_context *ctx,
    close(sync_fd);
 
    return ret == 0;
+#endif
 }
 #endif
 
@@ -211,7 +219,7 @@ panfrost_flush(struct pipe_context *pipe, struct pipe_fence_handle **fence,
                               !!(flags & PIPE_FLUSH_END_OF_FRAME));
    }
 
-#ifdef HAVE_PAN_KMOD_KBASE
+#if defined(HAVE_PAN_KMOD_KBASE) && !defined(_WIN32)
    if (panfrost_is_kbase(dev) && dev->kmod.kbase_dvfs &&
        (flags & PIPE_FLUSH_END_OF_FRAME)) {
       panvk_kbase_dvfs_notify_present(dev->kmod.kbase_dvfs);
@@ -328,13 +336,13 @@ panfrost_get_blend(struct panfrost_batch *batch, unsigned rti)
       col1_type = ss->info.bifrost.blend_src1_type;
    }
 
-   pthread_mutex_lock(&dev->blend_shaders.lock);
+   simple_mtx_lock(&dev->blend_shaders.lock);
    struct pan_blend_shader *shader =
       pan_screen(ctx->base.screen)
          ->vtbl.get_blend_shader(&dev->blend_shaders, &pan_blend, col0_type,
                                  col1_type, rti);
    uint64_t address = shader->address;
-   pthread_mutex_unlock(&dev->blend_shaders.lock);
+   simple_mtx_unlock(&dev->blend_shaders.lock);
 
    return address;
 }
@@ -805,10 +813,12 @@ panfrost_destroy(struct pipe_context *pipe)
 
    if (!panfrost_is_kbase(dev))
       pan_kmod_sync_destroy(dev->kmod.dev, panfrost->in_sync_obj);
+#ifndef _WIN32
    if (panfrost->in_sync_fd != -1) {
       close(panfrost->in_sync_fd);
       panfrost->in_sync_fd = -1;
    }
+#endif
 
 #ifdef HAVE_PAN_KMOD_KBASE
    panfrost_bo_unreference(panfrost->kbase_present_bo);
@@ -1502,9 +1512,7 @@ panfrost_fence_server_sync(struct pipe_context *pctx,
                            uint64_t value)
 {
    struct panfrost_device *dev = pan_device(pctx->screen);
-   struct panfrost_context *ctx = pan_context(pctx);
    ASSERTED int ret;
-   int fd = -1;
    assert(!value);
 
 #ifdef HAVE_PAN_KMOD_KBASE
@@ -1519,11 +1527,15 @@ panfrost_fence_server_sync(struct pipe_context *pctx,
    }
 #endif
 
+#ifndef _WIN32
+   struct panfrost_context *ctx = pan_context(pctx);
+   int fd = -1;
    ret = pan_kmod_sync_export_file(dev->kmod.dev, f->syncobj, &fd);
    assert(!ret);
 
    sync_accumulate("panfrost", &ctx->in_sync_fd, fd);
    close(fd);
+#endif
 }
 
 static const struct debug_named_value panfrost_prio_options[] = {

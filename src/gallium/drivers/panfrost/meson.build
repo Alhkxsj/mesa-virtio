@@ -94,7 +94,12 @@ if with_perfetto
   files_panfrost += 'panfrost_perfetto.cc'
 endif
 
-panfrost_versions = ['4', '5', '6', '7', '9', '10', '11', '12', '13', '14']
+panfrost_versions = ['10', '11', '12', '13', '14']
+if host_machine.system() != 'windows'
+  panfrost_versions = ['4', '5', '6', '7', '9'] + panfrost_versions
+elif panfrost_kmds != ['kbase'] or not with_panfrost_vdrm
+  error('Windows Panfrost requires -Dpanfrost-kmds=kbase -Dpanfrost-virtio=true')
+endif
 libpanfrost_versions = []
 
 foreach ver : panfrost_versions
@@ -141,7 +146,12 @@ libpanfrost = static_library(
   link_with: [libpanfrost_versions],
 )
 
+panfrost_driver_libs = [libpanfrost, libpanfrost_shared, libpanfrost_compiler, libpanfrost_decode, libpanfrost_lib]
+if host_machine.system() != 'windows'
+  panfrost_driver_libs += [libpanfrostwinsys]
+endif
+
 driver_panfrost = declare_dependency(
   compile_args : compile_args_panfrost,
-  link_with : [libpanfrost, libpanfrostwinsys, libpanfrost_shared, libpanfrost_compiler, libpanfrost_decode, libpanfrost_lib],
+  link_with : panfrost_driver_libs,
 )

@@ -448,7 +448,7 @@ panfrost_shader_upload(struct panfrost_screen *screen,
    if (res->binary.size) {
       state->bin = panfrost_pool_take_ref(
          shader_pool,
-         pan_pool_upload_aligned(&shader_pool->base, res->binary.data,
+         panfrost_upload_binary(&shader_pool->base, res->binary.data,
                                  res->binary.size, 128));
    }
 

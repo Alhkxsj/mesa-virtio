@@ -114,7 +114,9 @@ else
   driver_vc4 = declare_dependency()
 endif
 if with_gallium_panfrost
-  subdir('winsys/panfrost/drm')
+  if host_machine.system() != 'windows'
+    subdir('winsys/panfrost/drm')
+  endif
   subdir('drivers/panfrost')
 else
   driver_panfrost = declare_dependency()

@@ -7,6 +7,7 @@
 #define __PAN_BLEND_CSO_H
 
 #include "util/hash_table.h"
+#include "util/simple_mtx.h"
 #include "nir.h"
 #include "pipe/p_state.h"
 #include "pan_blend.h"
@@ -16,14 +17,14 @@ struct panfrost_bo;
 struct panfrost_batch;
 
 struct pan_blend_info {
-   unsigned constant_mask    : 4;
-   bool fixed_function       : 1;
-   bool fixed_function_float : 1;
-   bool enabled              : 1;
-   bool load_dest            : 1;
-   bool opaque               : 1;
-   bool alpha_zero_nop       : 1;
-   bool alpha_one_store      : 1;
+   unsigned constant_mask        : 4;
+   unsigned fixed_function       : 1;
+   unsigned fixed_function_float : 1;
+   unsigned enabled              : 1;
+   unsigned load_dest            : 1;
+   unsigned opaque               : 1;
+   unsigned alpha_zero_nop       : 1;
+   unsigned alpha_one_store      : 1;
 };
 
 struct panfrost_blend_state {
@@ -44,7 +45,7 @@ struct pan_blend_shader_cache {
    const struct pan_model *model;
    struct pan_pool *bin_pool;
    struct hash_table *shaders;
-   pthread_mutex_t lock;
+   simple_mtx_t lock;
 };
 
 struct pan_blend_shader {

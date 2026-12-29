@@ -7,10 +7,14 @@
 #ifndef PAN_SCREEN_H
 #define PAN_SCREEN_H
 
+#ifndef _WIN32
 #include <xf86drm.h>
+#endif
 #include "pipe/p_defines.h"
 #include "pipe/p_screen.h"
+#ifndef _WIN32
 #include "renderonly/renderonly.h"
+#endif
 #include "util/bitset.h"
 #include "util/disk_cache.h"
 #include "util/log.h"

@@ -63,6 +63,11 @@
 #include "zink/zink_public.h"
 #endif
 
+#ifdef GALLIUM_PANFROST
+#include "panfrost/pan_public.h"
+#include "util/driconf.h"
+#endif
+
 #ifdef GALLIUM_LLVMPIPE
 static bool use_llvmpipe = false;
 #endif
@@ -72,6 +77,9 @@ static bool use_d3d12 = false;
 #ifdef GALLIUM_ZINK
 static bool use_zink = false;
 #endif
+#ifdef GALLIUM_PANFROST
+static bool use_panfrost = false;
+#endif
 
 static const char *created_driver_name = NULL;
 
@@ -80,6 +88,24 @@ wgl_screen_create_by_name(HDC hDC, const char* driver, struct sw_winsys *winsys)
 {
    struct pipe_screen* screen = NULL;
 
+#ifdef GALLIUM_PANFROST
+   if (strcmp(driver, "panfrost") == 0) {
+      static const driOptionDescription options[] = {
+#include "panfrost/driinfo_panfrost.h"
+      };
+      driOptionCache info = {0}, cache = {0};
+      struct pipe_screen_config config = {
+         .options_info = &info,
+         .options = &cache,
+      };
+      driParseOptionInfo(&info, options, ARRAY_SIZE(options));
+      screen = panfrost_create_screen(-1, &config, NULL);
+      driDestroyOptionCache(&cache);
+      driDestroyOptionInfo(&info);
+      if (screen)
+         use_panfrost = true;
+   }
+#endif
 #ifdef GALLIUM_LLVMPIPE
    if (strcmp(driver, "llvmpipe") == 0) {
       screen = llvmpipe_create_screen(winsys);
@@ -122,6 +148,9 @@ wgl_screen_create(HDC hDC)
 
    const char *const drivers[] = {
       debug_get_option("GALLIUM_DRIVER", ""),
+#ifdef GALLIUM_PANFROST
+      sw_only ? "" : "panfrost",
+#endif
 #ifdef GALLIUM_D3D12
       sw_only ? "" : "d3d12",
 #endif
@@ -142,6 +171,10 @@ wgl_screen_create(HDC hDC)
    for (unsigned i = 0; i < ARRAY_SIZE(drivers); ++i) {
       struct pipe_screen* screen = wgl_screen_create_by_name(hDC, drivers[i], winsys);
       if (screen) {
+#ifdef GALLIUM_PANFROST
+         if (use_panfrost)
+            winsys->destroy(winsys);
+#endif
          created_driver_name = drivers[i];
          return screen;
       }
@@ -187,6 +220,14 @@ wgl_present(struct pipe_screen *screen,
 #ifdef GALLIUM_D3D12
    if (use_d3d12) {
       d3d12_wgl_present(screen, ctx, res, hDC);
+      return;
+   }
+#endif
+
+#ifdef GALLIUM_PANFROST
+   if (use_panfrost) {
+      if (ctx)
+         ctx->flush(ctx, NULL, PIPE_FLUSH_END_OF_FRAME);
       return;
    }
 #endif

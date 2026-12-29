@@ -27,14 +27,14 @@ pan_blend_shader_cache_init(struct pan_blend_shader_cache *cache,
    cache->model = model;
    cache->bin_pool = bin_pool;
    cache->shaders = pan_blend_shader_key_table_create(NULL);
-   pthread_mutex_init(&cache->lock, NULL);
+   simple_mtx_init(&cache->lock, mtx_plain);
 }
 
 void
 pan_blend_shader_cache_cleanup(struct pan_blend_shader_cache *cache)
 {
    _mesa_hash_table_destroy(cache->shaders, NULL);
-   pthread_mutex_destroy(&cache->lock);
+   simple_mtx_destroy(&cache->lock);
 }
 
 #else /* PAN_ARCH */
@@ -121,14 +121,13 @@ GENX(pan_blend_get_shader_locked)(struct pan_blend_shader_cache *cache,
    binary = UTIL_DYNARRAY_INIT;
    pan_shader_compile(nir, &inputs, &binary, &info);
 
-   struct pan_ptr bin =
-      pan_pool_alloc_aligned(cache->bin_pool, binary.size, 64);
-   memcpy(bin.cpu, binary.data, binary.size);
+   uint64_t addr =
+      panfrost_upload_binary(cache->bin_pool, binary.data, binary.size, 64);
    util_dynarray_fini(&binary);
 
    shader->work_reg_count = info.work_reg_count;
 
-   shader->address = bin.gpu;
+   shader->address = addr;
 #if PAN_ARCH <= 5
    shader->address |= info.midgard.first_tag;
 #endif

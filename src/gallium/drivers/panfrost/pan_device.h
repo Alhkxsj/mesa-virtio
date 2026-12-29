@@ -9,10 +9,13 @@
 #ifndef PAN_DEVICE_H
 #define PAN_DEVICE_H
 
+#ifndef _WIN32
 #include <xf86drm.h>
 #include "renderonly/renderonly.h"
+#endif
 #include "util/bitset.h"
 #include "util/list.h"
+#include "util/simple_mtx.h"
 #include "util/sparse_array.h"
 #include "util/timespec.h"
 #include "util/u_dynarray.h"
@@ -126,11 +129,11 @@ struct panfrost_device {
 
    struct renderonly *ro;
 
-   pthread_mutex_t bo_map_lock;
+   simple_mtx_t bo_map_lock;
    struct util_sparse_array bo_map;
 
    struct {
-      pthread_mutex_t lock;
+      simple_mtx_t lock;
 
       /* List containing all cached BOs sorted in LRU (Least
        * Recently Used) order. This allows us to quickly evict BOs
@@ -163,7 +166,9 @@ struct panfrost_device {
     * the vertex/tiler and fragment job of another context, otherwise
     * we end up with tiler heap corruption.
     */
-   pthread_mutex_t submit_lock;
+   simple_mtx_t submit_lock;
+   simple_mtx_t shader_upload_lock;
+   int shader_upload_failed;
 
    /* Sample positions are preloaded into a write-once constant buffer,
     * such that they can be referenced fore free later. Needed

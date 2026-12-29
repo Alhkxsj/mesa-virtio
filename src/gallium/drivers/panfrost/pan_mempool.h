@@ -70,6 +70,9 @@ panfrost_pool_take_ref(struct panfrost_pool *pool, uint64_t ptr)
    };
 }
 
+uint64_t panfrost_upload_binary(struct pan_pool *pool, const void *data,
+                                size_t size, unsigned alignment);
+
 int panfrost_pool_init(struct panfrost_pool *pool, void *memctx,
                        struct panfrost_device *dev, unsigned create_flags,
                        size_t slab_size, const char *label, bool prealloc,

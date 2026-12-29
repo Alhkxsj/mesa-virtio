@@ -60,7 +60,7 @@ static const struct debug_named_value panfrost_debug_options[] = {
    {"strict_import", PAN_DBG_STRICT_IMPORT, "Use the explicit WSI stride and fail if it's not properly aligned"},
    {"nocache",    PAN_DBG_NO_CACHE,   "Disable BO cache"},
    {"dump",       PAN_DBG_DUMP,       "Dump all graphics memory"},
-#ifdef PAN_DBG_OVERFLOW
+#if defined(PAN_DBG_OVERFLOW) && !defined(_WIN32)
    {"overflow",   PAN_DBG_OVERFLOW,   "Check for buffer overflows in pool uploads"},
 #endif
    {"yuv",        PAN_DBG_YUV,        "Tint YUV textures with blue for 1-plane and green for 2-plane"},
@@ -985,7 +985,7 @@ panfrost_init_screen_caps(struct panfrost_screen *screen)
    caps->supported_prim_modes_with_restart = modes;
 
    caps->native_fence_fd = !panfrost_is_kbase(dev);
-#ifdef HAVE_PAN_KMOD_KBASE
+#if defined(HAVE_PAN_KMOD_KBASE) && !defined(_WIN32)
    if (panfrost_is_kbase(dev))
       caps->dmabuf = DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT;
 #endif
@@ -1055,8 +1055,10 @@ panfrost_destroy_screen(struct pipe_screen *pscreen)
    if (screen->vtbl.screen_destroy)
       screen->vtbl.screen_destroy(pscreen);
 
+#ifndef _WIN32
    if (dev->ro)
       dev->ro->destroy(dev->ro);
+#endif
    panfrost_close_device(dev);
 
    disk_cache_destroy(screen->disk_cache);
@@ -1261,6 +1263,7 @@ panfrost_create_screen(int fd, const struct pipe_screen_config *config,
          pan_get_nir_shader_compiler_options(dev->arch, i, false);
 
    switch (dev->arch) {
+#ifndef _WIN32
    case 4:
       panfrost_cmdstream_screen_init_v4(screen);
       break;
@@ -1276,6 +1279,7 @@ panfrost_create_screen(int fd, const struct pipe_screen_config *config,
    case 9:
       panfrost_cmdstream_screen_init_v9(screen);
       break;
+#endif
    case 10:
       panfrost_cmdstream_screen_init_v10(screen);
       break;

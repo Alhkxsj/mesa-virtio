@@ -5,9 +5,10 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <pthread.h>
 #include <stdio.h>
+#ifndef _WIN32
 #include <xf86drm.h>
+#endif
 
 #include "pan_bo.h"
 #include "pan_device.h"
@@ -15,7 +16,6 @@
 #include "pan_util.h"
 #include "wrap.h"
 
-#include "util/os_mman.h"
 
 #include "util/u_inlines.h"
 #include "util/u_math.h"
@@ -226,7 +226,7 @@ static struct panfrost_bo *
 panfrost_bo_cache_fetch(struct panfrost_device *dev, size_t size,
                         uint32_t flags, const char *label, bool dontwait)
 {
-   pthread_mutex_lock(&dev->bo_cache.lock);
+   simple_mtx_lock(&dev->bo_cache.lock);
    struct list_head *bucket = pan_bucket(dev, size);
    struct panfrost_bo *bo = NULL;
 
@@ -252,7 +252,7 @@ panfrost_bo_cache_fetch(struct panfrost_device *dev, size_t size,
       bo = entry;
       break;
    }
-   pthread_mutex_unlock(&dev->bo_cache.lock);
+   simple_mtx_unlock(&dev->bo_cache.lock);
 
 #ifdef HAVE_PAN_KMOD_KBASE
    if (bo && panfrost_is_kbase(dev) &&
@@ -282,9 +282,7 @@ panfrost_bo_cache_fetch(struct panfrost_device *dev, size_t size,
 static void
 panfrost_bo_cache_evict_stale_bos(struct panfrost_device *dev)
 {
-   struct timespec time;
-
-   clock_gettime(CLOCK_MONOTONIC, &time);
+   int64_t now = os_time_get_nano() / INT64_C(1000000000);
    list_for_each_entry_safe(struct panfrost_bo, entry, &dev->bo_cache.lru,
                             lru_link) {
       /* We want all entries that have been used more than 1 sec
@@ -295,7 +293,7 @@ panfrost_bo_cache_evict_stale_bos(struct panfrost_device *dev)
        * seconds old, but we don't really care, as long as unused BOs
        * are dropped at some point.
        */
-      if (time.tv_sec - entry->last_used <= 2)
+      if (now - entry->last_used <= 2)
          break;
 
       list_del(&entry->bucket_link);
@@ -316,10 +314,9 @@ panfrost_bo_cache_put(struct panfrost_bo *bo)
       return false;
 
    /* Must be first */
-   pthread_mutex_lock(&dev->bo_cache.lock);
+   simple_mtx_lock(&dev->bo_cache.lock);
 
    struct list_head *bucket = pan_bucket(dev, MAX2(panfrost_bo_size(bo), 4096));
-   struct timespec time;
 
    pan_kmod_bo_make_evictable(bo->kmod_bo);
 
@@ -328,8 +325,7 @@ panfrost_bo_cache_put(struct panfrost_bo *bo)
 
    /* Add us to the LRU list and update the last_used field. */
    list_addtail(&bo->lru_link, &dev->bo_cache.lru);
-   clock_gettime(CLOCK_MONOTONIC, &time);
-   bo->last_used = time.tv_sec;
+   bo->last_used = os_time_get_nano() / INT64_C(1000000000);
 
    /* Let's do some cleanup in the BO cache while we hold the
     * lock.
@@ -340,7 +336,7 @@ panfrost_bo_cache_put(struct panfrost_bo *bo)
    panfrost_bo_set_label(bo, "Unused (BO cache)");
 
    /* Must be last */
-   pthread_mutex_unlock(&dev->bo_cache.lock);
+   simple_mtx_unlock(&dev->bo_cache.lock);
    return true;
 }
 
@@ -353,7 +349,7 @@ panfrost_bo_cache_put(struct panfrost_bo *bo)
 void
 panfrost_bo_cache_evict_all(struct panfrost_device *dev)
 {
-   pthread_mutex_lock(&dev->bo_cache.lock);
+   simple_mtx_lock(&dev->bo_cache.lock);
    for (unsigned i = 0; i < ARRAY_SIZE(dev->bo_cache.buckets); ++i) {
       struct list_head *bucket = &dev->bo_cache.buckets[i];
 
@@ -363,7 +359,7 @@ panfrost_bo_cache_evict_all(struct panfrost_device *dev)
          panfrost_bo_free(entry);
       }
    }
-   pthread_mutex_unlock(&dev->bo_cache.lock);
+   simple_mtx_unlock(&dev->bo_cache.lock);
 }
 
 int
@@ -497,7 +493,7 @@ panfrost_bo_unreference(struct panfrost_bo *bo)
    if (p_atomic_dec_return(&bo->refcnt))
       return;
 
-   pthread_mutex_lock(&dev->bo_map_lock);
+   simple_mtx_lock(&dev->bo_map_lock);
 
    /* Someone might have imported this BO while we were waiting for the
     * lock, let's make sure it's still not referenced before freeing it.
@@ -520,7 +516,7 @@ panfrost_bo_unreference(struct panfrost_bo *bo)
       if (!panfrost_bo_cache_put(bo))
          panfrost_bo_free(bo);
    }
-   pthread_mutex_unlock(&dev->bo_map_lock);
+   simple_mtx_unlock(&dev->bo_map_lock);
 }
 
 struct panfrost_bo *
@@ -532,11 +528,11 @@ panfrost_bo_import(struct panfrost_device *dev, int fd)
    struct pan_kmod_bo *kmod_bo;
    unsigned gem_handle;
 
-   pthread_mutex_lock(&dev->bo_map_lock);
+   simple_mtx_lock(&dev->bo_map_lock);
    /* Import via pan_kmod_bo_import - it handles drmPrimeFDToHandle internally */
    kmod_bo = pan_kmod_bo_import(dev->kmod.dev, fd);
    if (!kmod_bo) {
-      pthread_mutex_unlock(&dev->bo_map_lock);
+      simple_mtx_unlock(&dev->bo_map_lock);
       return NULL;
    }
 
@@ -592,7 +588,7 @@ panfrost_bo_import(struct panfrost_device *dev, int fd)
       assert(p_atomic_read(&bo->refcnt) >= 0);
       p_atomic_inc(&bo->refcnt);
    }
-   pthread_mutex_unlock(&dev->bo_map_lock);
+   simple_mtx_unlock(&dev->bo_map_lock);
 
    return bo;
 }
