@@ -672,32 +672,60 @@ kbase_virtio_queue_wait(struct kbase_virtio_dev *vdev,
       return 0;
    }
 
-   uint32_t timeout_ms = 0;
-   if (timeout_ns == UINT64_MAX)
-      timeout_ms = 5000u;
-   else if (timeout_ns > 0) {
-      uint64_t ms = (timeout_ns + 999999ull) / 1000000ull;
-      timeout_ms = ms > 5000u ? 5000u : (uint32_t)ms;
+   const bool infinite = (timeout_ns == UINT64_MAX);
+   uint64_t deadline_ns = 0;
+   if (!infinite && timeout_ns > 0) {
+      uint64_t now = vdev->os_ops->monotonic_ns();
+      deadline_ns = (UINT64_MAX - now < timeout_ns) ? UINT64_MAX : (now + timeout_ns);
    }
 
-   if (lock)
-      mtx_unlock(lock);
-   int ret = kbase_os_win32_poll_queue(vdev->os_dev, slot, target_seqno,
-                                       timeout_ms, &cur);
-   if (lock)
-      mtx_lock(lock);
+   for (;;) {
+      uint32_t slice_ms = 0;
+      if (infinite) {
+         slice_ms = 5000u;
+      } else if (timeout_ns > 0) {
+         uint64_t now = vdev->os_ops->monotonic_ns();
+         if (now >= deadline_ns) {
+            if (out_current_seqno)
+               *out_current_seqno = cur;
+            errno = ETIMEDOUT;
+            return -1;
+         }
+         uint64_t rem_ms = (deadline_ns - now + 999999ull) / 1000000ull;
+         slice_ms = rem_ms > 5000u ? 5000u : (uint32_t)rem_ms;
+      }
 
-   if (ret < 0) {
-      errno = -ret;
-      return -1;
+      if (lock)
+         mtx_unlock(lock);
+      int ret = kbase_os_win32_poll_queue(vdev->os_dev, slot, target_seqno,
+                                          slice_ms, &cur);
+      if (lock)
+         mtx_lock(lock);
+
+      if (ret == 0) {
+         if (out_current_seqno)
+            *out_current_seqno = cur;
+         if (cur >= target_seqno)
+            return 0;
+         errno = ETIMEDOUT;
+         return -1;
+      }
+
+      cur = kbase_os_win32_cached_queue_seqno(vdev->os_dev, slot);
+      if (out_current_seqno)
+         *out_current_seqno = cur;
+      if (cur >= target_seqno)
+         return 0;
+
+      if (ret != -ETIMEDOUT || timeout_ns == 0) {
+         errno = -ret;
+         return -1;
+      }
+      if (!infinite && vdev->os_ops->monotonic_ns() >= deadline_ns) {
+         errno = ETIMEDOUT;
+         return -1;
+      }
    }
-   if (out_current_seqno)
-      *out_current_seqno = cur;
-   if (cur < target_seqno) {
-      errno = ETIMEDOUT;
-      return -1;
-   }
-   return 0;
 }
 
 int

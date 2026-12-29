@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # One-click Windows ARM64 PanVK (vulkan_panfrost.dll) build script over WDDM 2.2 virtio-kbase.
-# Uses Visual Studio 2022/2025 WinSDK 10.0.26100.0 + clang-cl (--target=arm64-pc-windows-msvc) + lld-link.
+# Uses Visual Studio 2022/2025 WinSDK 10.0.26100.0 + clang-cl (--target=aarch64-pc-windows-msvc) + lld-link.
 #
 # Usage:
 #   .\build-win-arm64.ps1 -PrecompDir .\panfrost-libpan-precomp -OutDir .\dist-win-arm64
@@ -143,6 +143,9 @@ if (-not (Test-Path (Join-Path $mesonBuild "build.ninja"))) {
     meson setup $mesonBuild $ScriptDir `
         --cross-file $crossFile `
         --buildtype=release `
+        -Db_vscrt=static_from_buildtype `
+        -Dzlib:default_library=static `
+        -Dexpat:default_library=static `
         -Dvulkan-drivers=panfrost `
         -Dpanfrost-kmds=kbase `
         -Dpanfrost-virtio=true `
@@ -167,16 +170,27 @@ ninja -C $mesonBuild `
     src/panfrost/vulkan/panfrost_icd.aarch64.json
 
 Copy-Item -Force (Join-Path $mesonBuild "src/panfrost/vulkan/vulkan_panfrost.dll") (Join-Path $OutDir "vulkan_panfrost.dll")
-Copy-Item -Force (Join-Path $mesonBuild "src/panfrost/vulkan/panfrost_icd.aarch64.json") (Join-Path $OutDir "panfrost_icd.aarch64.json")
+$icdJsonPath = Join-Path $OutDir "panfrost_icd.aarch64.json"
+Copy-Item -Force (Join-Path $mesonBuild "src/panfrost/vulkan/panfrost_icd.aarch64.json") $icdJsonPath
+$icd = Get-Content -Raw $icdJsonPath | ConvertFrom-Json
+$icd.ICD.library_path = ".\vulkan_panfrost.dll"
+$icd | ConvertTo-Json -Depth 4 | Set-Content -Path $icdJsonPath -Encoding ASCII
 
-# Verify ARM64 PE header and required Vulkan ICD exports
-$hdr = & dumpbin /nologo /headers (Join-Path $OutDir "vulkan_panfrost.dll") | Out-String
+# Verify ARM64 PE header, required Vulkan ICD exports, and zero non-system DLL dependencies
+$dllOut = Join-Path $OutDir "vulkan_panfrost.dll"
+$hdr = & dumpbin /nologo /headers $dllOut | Out-String
 if ($hdr -notmatch "AA64 machine \(ARM64\)") {
     throw "vulkan_panfrost.dll is NOT ARM64!"
 }
-$exp = & dumpbin /nologo /exports (Join-Path $OutDir "vulkan_panfrost.dll") | Out-String
+$exp = & dumpbin /nologo /exports $dllOut | Out-String
 if ($exp -notmatch "vk_icdGetInstanceProcAddr") {
     throw "vulkan_panfrost.dll missing vk_icdGetInstanceProcAddr export!"
 }
-Write-Host "SUCCESS: Built verified ARM64 vulkan_panfrost.dll -> $OutDir"
+$deps = & dumpbin /nologo /dependents $dllOut | ForEach-Object { $_.Trim() } | Where-Object { $_ -match "\.dll$" }
+Write-Host "Imported DLLs: $($deps -join ', ')"
+$badDeps = $deps | Where-Object { $_ -notmatch "^(GDI32|KERNEL32|USER32|ADVAPI32|NTDLL|WS2_32|OLE32|SHELL32|API-MS-WIN-.*)\.dll$" }
+if ($badDeps) {
+    throw "vulkan_panfrost.dll has unexpected non-system DLL dependencies: $($badDeps -join ', ')"
+}
+Write-Host "SUCCESS: Built self-contained verified ARM64 vulkan_panfrost.dll -> $OutDir"
 Get-ChildItem $OutDir

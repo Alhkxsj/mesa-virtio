@@ -83,6 +83,8 @@ ntstatus_to_errno(NTSTATUS s)
       return -EACCES;
    case 0xC00000A3u: /* STATUS_DEVICE_NOT_READY */
       return -ENODEV;
+   case 0xC00000B5u: /* STATUS_IO_TIMEOUT */
+      return -ETIMEDOUT;
    default:
       return -EIO;
    }
@@ -389,6 +391,7 @@ win32_bo_alloc_arena(struct kbase_os_device *dev, uint64_t size,
    ca.hDevice = dev->h_device;
    ca.NumAllocations = 1;
    ca.pAllocationInfo2 = &info;
+   ca.Flags.CreateResource = 1;
 
    NTSTATUS st = D3DKMTCreateAllocation2(&ca);
    if (st < 0)
@@ -398,8 +401,11 @@ win32_bo_alloc_arena(struct kbase_os_device *dev, uint64_t size,
    if (!bo) {
       D3DKMT_DESTROYALLOCATION2 da = {0};
       da.hDevice = dev->h_device;
-      da.phAllocationList = &info.hAllocation;
-      da.AllocationCount = 1;
+      da.hResource = ca.hResource;
+      if (!da.hResource) {
+         da.phAllocationList = &info.hAllocation;
+         da.AllocationCount = 1;
+      }
       D3DKMTDestroyAllocation2(&da);
       return -ENOMEM;
    }

@@ -509,9 +509,11 @@ panvk_kbase_physical_device_capabilities(struct vk_device_extension_table *exten
       extensions->EXT_multi_draw = api14;
       extensions->EXT_transform_feedback = api14;
       extensions->KHR_external_fence = !rollback_1_0 || kbase_experiment("externalFence");
-      extensions->KHR_external_fence_fd = !rollback_1_0 || kbase_experiment("externalFence");
       extensions->KHR_external_semaphore = !rollback_1_0 || kbase_experiment("externalFence");
+#ifndef _WIN32
+      extensions->KHR_external_fence_fd = !rollback_1_0 || kbase_experiment("externalFence");
       extensions->KHR_external_semaphore_fd = !rollback_1_0 || kbase_experiment("externalFence");
+#endif
 #ifdef PANVK_HAS_RT
       extensions->KHR_deferred_host_operations = api14;
       extensions->KHR_acceleration_structure = api14;
