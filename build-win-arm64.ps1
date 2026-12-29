@@ -186,7 +186,10 @@ $exp = & dumpbin /nologo /exports $dllOut | Out-String
 if ($exp -notmatch "vk_icdGetInstanceProcAddr") {
     throw "vulkan_panfrost.dll missing vk_icdGetInstanceProcAddr export!"
 }
-$deps = & dumpbin /nologo /dependents $dllOut | ForEach-Object { $_.Trim() } | Where-Object { $_ -match "\.dll$" }
+$dump = & dumpbin /nologo /dependents $dllOut
+if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents failed" }
+$deps = $dump | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[^\s\\/]+\.dll$' }
+if (-not $deps) { throw "No DLL imports parsed from dumpbin" }
 Write-Host "Imported DLLs: $($deps -join ', ')"
 $badDeps = $deps | Where-Object { $_ -notmatch "^(GDI32|KERNEL32|USER32|ADVAPI32|NTDLL|WS2_32|OLE32|SHELL32|API-MS-WIN-.*)\.dll$" }
 if ($badDeps) {
