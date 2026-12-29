@@ -1080,6 +1080,7 @@ csf_kbase_submit_stream(struct panfrost_context *ctx, uint64_t cs_start,
    cs_move64_to(&b, val64, 1);
    cs_sync64_add(&b, true, MALI_CS_SYNC_SCOPE_SYSTEM, val64, addr64,
                  cs_defer(0, PANFROST_SB_DEFERRED));
+   cs_error_barrier(&b);
    cs_end(&b);
 
    if (!cs_is_valid(&b)) {
