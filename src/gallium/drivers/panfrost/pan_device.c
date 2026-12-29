@@ -163,7 +163,13 @@ panfrost_open_device(void *memctx, int fd, struct panfrost_device *dev)
 
    if (dev->arch < 10) {
       dev->tiler_heap = panfrost_bo_create(
-         dev, 128 * 1024 * 1024, PAN_BO_INVISIBLE | PAN_BO_GROWABLE, "Tiler heap");
+         dev,
+#ifdef _WIN32
+         32 * 1024 * 1024,
+#else
+         128 * 1024 * 1024,
+#endif
+         PAN_BO_INVISIBLE | PAN_BO_GROWABLE, "Tiler heap");
       if (!dev->tiler_heap)
          goto err_close_device;
    }

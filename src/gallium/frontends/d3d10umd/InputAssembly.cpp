@@ -135,19 +135,6 @@ IaSetVertexBuffers(D3D10DDI_HDEVICE hDevice,                                    
       return;
    }
 
-   /* D3D reads zeros from an unbound slot. Panfrost consumes only GPU
-    * resources because this frontend submits through CSO_NO_VBUF. */
-   if (!user_buffers && !pDevice->null_vertex_buffer) {
-      static const uint8_t zeros[4096] = {};
-      pDevice->null_vertex_buffer =
-         pipe_buffer_create_with_data(pDevice->pipe, PIPE_BIND_VERTEX_BUFFER,
-                                      PIPE_USAGE_IMMUTABLE, sizeof(zeros), zeros);
-      if (!pDevice->null_vertex_buffer) {
-         SetError(hDevice, E_OUTOFMEMORY);
-         return;
-      }
-   }
-
    bool strides_changed = false;
    bool vbs_changed = false;
 

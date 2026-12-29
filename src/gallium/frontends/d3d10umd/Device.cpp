@@ -154,7 +154,23 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
 
    pDevice->empty_vs = CreateEmptyShader(pDevice, MESA_SHADER_VERTEX);
    pDevice->empty_fs = CreateEmptyShader(pDevice, MESA_SHADER_FRAGMENT);
-   if (!pDevice->empty_vs || !pDevice->empty_fs) {
+   const unsigned zero_size = 65536;
+   pDevice->null_vertex_buffer = pipe_buffer_create(
+      screen, PIPE_BIND_VERTEX_BUFFER | PIPE_BIND_CONSTANT_BUFFER,
+      PIPE_USAGE_IMMUTABLE, zero_size);
+   if (pDevice->null_vertex_buffer) {
+      struct pipe_transfer *transfer = nullptr;
+      void *map = pipe_buffer_map(pipe, pDevice->null_vertex_buffer,
+                                  PIPE_MAP_WRITE, &transfer);
+      if (map) {
+         memset(map, 0, zero_size);
+         pipe_buffer_unmap(pipe, transfer);
+      } else {
+         pipe_resource_reference(&pDevice->null_vertex_buffer, nullptr);
+      }
+   }
+   if (!pDevice->empty_vs || !pDevice->empty_fs || !pDevice->null_vertex_buffer) {
+      pipe_resource_reference(&pDevice->null_vertex_buffer, nullptr);
       fprintf(stderr, "VKB_D3D_DEVICE_INIT default shader creation failed vs=%u fs=%u\n",
               pDevice->empty_vs != NULL, pDevice->empty_fs != NULL);
       if (pDevice->empty_fs)
@@ -168,6 +184,15 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
       pDevice->cso = NULL;
       pDevice->empty_vs = pDevice->empty_fs = NULL;
       return E_OUTOFMEMORY;
+   }
+
+   struct pipe_constant_buffer zero = {};
+   zero.buffer = pDevice->null_vertex_buffer;
+   zero.buffer_size = zero_size;
+   const mesa_shader_stage stages[] = {MESA_SHADER_VERTEX, MESA_SHADER_FRAGMENT};
+   for (auto stage : stages) {
+      for (unsigned i = 0; i < MIN2(14u, screen->shader_caps[stage].max_const_buffers); ++i)
+         pipe->set_constant_buffer(pipe, stage, i, &zero);
    }
 
    pipe->bind_vs_state(pipe, pDevice->empty_vs);

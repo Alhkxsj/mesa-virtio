@@ -162,10 +162,15 @@ SetConstantBuffers(mesa_shader_stage shader_type,    // IN
    Device *pDevice = CastDevice(hDevice);
    struct pipe_context *pipe = pDevice->pipe;
 
+   if (shader_type == MESA_SHADER_GEOMETRY)
+      return;
+
    for (UINT i = 0; i < NumBuffers; i++) {
       struct pipe_constant_buffer cb;
       memset(&cb, 0, sizeof cb);
       cb.buffer = CastPipeResource(phBuffers[i]);
+      if (!cb.buffer)
+         cb.buffer = pDevice->null_vertex_buffer;
       cb.buffer_offset = 0;
       cb.buffer_size = cb.buffer ? cb.buffer->width0 : 0;
       pipe->set_constant_buffer(pipe,

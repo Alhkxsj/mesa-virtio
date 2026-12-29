@@ -144,12 +144,6 @@ ResolveState(Device *pDevice)
    if (pDevice->vbuffers_changed || needed_vbs != pDevice->bound_vb_count) {
       const bool user_buffers = pDevice->pipe->screen->caps.user_vertex_buffers;
       static const float dummy[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-      if (!user_buffers && needed_vbs > 0 && !pDevice->null_vertex_buffer) {
-         static const uint8_t zeros[4096] = {};
-         pDevice->null_vertex_buffer =
-            pipe_buffer_create_with_data(pDevice->pipe, PIPE_BIND_VERTEX_BUFFER,
-                                         PIPE_USAGE_IMMUTABLE, sizeof(zeros), zeros);
-      }
       for (unsigned i = 0; i < needed_vbs; ++i) {
          struct pipe_vertex_buffer *vb = &pDevice->vertex_buffers[i];
          if (!vb->is_user_buffer && !vb->buffer.resource) {

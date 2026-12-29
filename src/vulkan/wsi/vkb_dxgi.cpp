@@ -44,6 +44,14 @@ init_display(vkb_display *d, HWND window, UINT width, UINT height, BOOL rgba, UI
    hr = factory->EnumAdapterByLuid(id, IID_PPV_ARGS(&adapter));
    if (FAILED(hr))
       return hr;
+   DXGI_ADAPTER_DESC info = {};
+   hr = adapter->GetDesc(&info);
+   if (FAILED(hr))
+      return hr;
+   if (info.VendorId != 0x1af4 || info.AdapterLuid.LowPart != id.LowPart ||
+       info.AdapterLuid.HighPart != id.HighPart)
+      return DXGI_ERROR_UNSUPPORTED;
+
    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_10_0;
    hr = create(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                D3D11_CREATE_DEVICE_BGRA_SUPPORT, &level, 1,
@@ -80,11 +88,16 @@ init_display(vkb_display *d, HWND window, UINT width, UINT height, BOOL rgba, UI
 vkb_display *
 vkb_display_create(HWND window, UINT width, UINT height, BOOL rgba, UINT64 luid)
 {
+   static thread_local bool creating;
+   if (creating || !luid)
+      return nullptr;
+   creating = true;
    auto d = new (std::nothrow) vkb_display{};
    if (d && FAILED(init_display(d, window, width, height, rgba, luid))) {
       vkb_display_destroy(d);
-      return nullptr;
+      d = nullptr;
    }
+   creating = false;
    return d;
 }
 

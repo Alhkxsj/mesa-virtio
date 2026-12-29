@@ -1225,6 +1225,13 @@ panfrost_create_screen(int fd, const struct pipe_screen_config *config,
                                                            "pan_csf_initial_chunks");
    screen->csf_tiler_heap.max_chunks = driQueryOptioni(config->options,
                                                        "pan_csf_max_chunks");
+#ifdef _WIN32
+   unsigned limit = (32u << 20) / screen->csf_tiler_heap.chunk_size;
+   screen->csf_tiler_heap.max_chunks =
+      MIN2(screen->csf_tiler_heap.max_chunks, limit);
+   screen->csf_tiler_heap.initial_chunks =
+      MIN2(screen->csf_tiler_heap.initial_chunks, screen->csf_tiler_heap.max_chunks);
+#endif
 
    dev->ro = ro;
 

@@ -81,6 +81,9 @@ _Present(DXGI_DDI_ARG_PRESENT *pPresentData)
 
    LOG_ENTRYPOINT();
 
+   if (!pPresentData || !pPresentData->hDevice || !pPresentData->hSurfaceToPresent)
+      return E_INVALIDARG;
+
    struct Device *device = CastDevice(pPresentData->hDevice);
    Resource *pSrcResource = CastResource(pPresentData->hSurfaceToPresent);
 

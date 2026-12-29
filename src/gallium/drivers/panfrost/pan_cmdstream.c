@@ -1691,11 +1691,24 @@ panfrost_emit_const_buf(struct panfrost_batch *batch,
       } else {
          unsigned ubo_adj = src.ubo - (src.ubo > sysval_ubo ? 1 : 0);
 
+         push_cpu[i] = 0;
+         if (ubo_adj >= ARRAY_SIZE(buf->cb))
+            continue;
          struct pipe_constant_buffer *cb = &buf->cb[ubo_adj];
-         assert(!cb->buffer && cb->user_buffer &&
-                "only user buffers use this path");
+         if ((uint64_t)src.offset + 4 > cb->buffer_size)
+            continue;
 
-         mapped_ubo = cb->user_buffer + cb->buffer_offset;
+         mapped_ubo = cb->user_buffer;
+         if (cb->buffer) {
+            struct panfrost_bo *bo = pan_resource(cb->buffer)->bo;
+            if ((uint64_t)cb->buffer_offset + src.offset + 4 > cb->buffer->width0 ||
+                !bo || (!bo->ptr.cpu && panfrost_bo_mmap(bo)))
+               continue;
+            mapped_ubo = bo->ptr.cpu;
+         }
+         if (!mapped_ubo)
+            continue;
+         mapped_ubo = (const uint8_t *)mapped_ubo + cb->buffer_offset;
       }
 
       if (!mapped_ubo)

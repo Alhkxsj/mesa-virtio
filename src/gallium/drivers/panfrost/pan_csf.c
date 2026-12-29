@@ -62,6 +62,11 @@ csf_alloc_cs_buffer(void *cookie)
    struct pan_ptr ptr =
       pan_pool_alloc_aligned(&batch->csf.cs_chunk_pool.base, capacity * 8, 64);
 
+   if (!ptr.cpu || !ptr.gpu) {
+      batch->csf.allocation_failed = true;
+      return (struct cs_buffer){0};
+   }
+
    return (struct cs_buffer){
       .cpu = ptr.cpu,
       .gpu = ptr.gpu,
@@ -525,6 +530,8 @@ GENX(csf_init_batch)(struct panfrost_batch *batch)
 
    /* Setup the queue builder. Render batches need compute enabled for XFB. */
    batch->csf.cs.builder = malloc(sizeof(struct cs_builder));
+   if (!batch->csf.cs.builder)
+      return -1;
    batch->csf.cs.current_ep_sb = ~0u;
    cs_builder_init(batch->csf.cs.builder, &conf, queue);
    cs_req_res(batch->csf.cs.builder, batch->type == PANFROST_BATCH_RENDER ?
@@ -536,12 +543,12 @@ GENX(csf_init_batch)(struct panfrost_batch *batch)
 
    if (batch->type == PANFROST_BATCH_RENDER) {
       batch->framebuffer = alloc_fbd(batch);
-      if (!batch->framebuffer.gpu)
+      if (!batch->framebuffer.cpu || !batch->framebuffer.gpu)
          return -1;
    }
 
    batch->tls = pan_pool_alloc_desc(&batch->pool.base, LOCAL_STORAGE);
-   if (!batch->tls.cpu)
+   if (!batch->tls.cpu || !batch->tls.gpu)
       return -1;
 
 #if PAN_ARCH >= 10
@@ -1123,6 +1130,9 @@ GENX(csf_submit_batch)(struct panfrost_batch *batch)
 
    int ret;
 
+   if (batch->csf.allocation_failed || !batch->ctx->csf.is_init)
+      return -1;
+
    /* Close the batch before submitting. */
    ret = csf_emit_batch_end(batch);
    if (ret)
@@ -1289,6 +1299,11 @@ csf_get_tiler_desc(struct panfrost_batch *batch)
 
    struct pan_ptr t = pan_pool_alloc_desc(&batch->pool.base, TILER_CONTEXT);
 
+   if (!t.cpu || !t.gpu) {
+      batch->csf.allocation_failed = true;
+      return 0;
+   }
+
    batch->csf.pending_tiler_desc = t.cpu;
    batch->tiler_ctx.valhall.desc = t.gpu;
    return batch->tiler_ctx.valhall.desc;
@@ -1303,6 +1318,12 @@ csf_emit_tiler_desc(struct panfrost_batch *batch, const struct pan_fb_info *fb)
 
    if (!batch->csf.pending_tiler_desc)
       return;
+
+   if (!ctx->csf.is_init || !ctx->csf.heap.desc_bo ||
+       !ctx->csf.tmp_geom_bo || !ctx->csf.tmp_geom_bo->kmod_bo) {
+      batch->csf.allocation_failed = true;
+      return;
+   }
 
    /* The tiler chunk start with a header of 64 bytes */
    pan_pack(batch->csf.pending_tiler_desc, TILER_CONTEXT, tiler) {
@@ -1410,8 +1431,12 @@ GENX(csf_emit_fbds)(struct panfrost_batch *batch, struct pan_fb_info *fb,
    init_fragment_state(fb, 0, tls, &batch->tiler_ctx, batch->framebuffer);
 #endif
 
-   if (batch->draw_count == 0)
+   if (batch->draw_count == 0 || batch->csf.allocation_failed)
       return;
+   if (!batch->csf.tiler_oom_ctx.cpu) {
+      batch->csf.allocation_failed = true;
+      return;
+   }
 
 #ifdef HAVE_PAN_KMOD_KBASE
    /* Guaranteed non-OOM small batches (<= 8K non-indirect vertices, <= 32
@@ -1831,7 +1856,14 @@ emit_tiler_oom_context(struct cs_builder *b, struct panfrost_batch *batch)
       pan_pool_alloc_aligned(&batch->pool.base, sizeof(*ctx), 8);
    ctx = batch->csf.tiler_oom_ctx.cpu;
 
+   if (!ctx || !batch->csf.tiler_oom_ctx.gpu) {
+      batch->csf.allocation_failed = true;
+      return;
+   }
+
    ctx->tiler_desc = csf_get_tiler_desc(batch);
+   if (!ctx->tiler_desc)
+      return;
    ctx->counter = 0;
    ctx->bbox_min = (batch->miny << 16) | batch->minx;
    ctx->bbox_max = ((batch->maxy - 1) << 16) | (batch->maxx - 1);
@@ -1839,8 +1871,13 @@ emit_tiler_oom_context(struct cs_builder *b, struct panfrost_batch *batch)
                        ? batch->ctx->csf.tiler_oom_handler.save_bo->ptr.gpu
                        : 0;
 
-   for (unsigned i = 0; i < PAN_INCREMENTAL_RENDERING_PASS_COUNT; ++i)
+   for (unsigned i = 0; i < PAN_INCREMENTAL_RENDERING_PASS_COUNT; ++i) {
       ctx->fbds[i] = alloc_fbd(batch);
+      if (!ctx->fbds[i].cpu || !ctx->fbds[i].gpu) {
+         batch->csf.allocation_failed = true;
+         return;
+      }
+   }
 
    csf_update_tiler_oom_ctx(b, batch->csf.tiler_oom_ctx.gpu);
 }
@@ -2399,6 +2436,10 @@ csf_emit_fullscreen_dcd(struct panfrost_batch *batch, uint64_t resources,
 {
    struct panfrost_context *ctx = batch->ctx;
    struct pan_ptr dcd = pan_pool_alloc_desc(&batch->pool.base, DRAW);
+   if (!dcd.cpu || !dcd.gpu) {
+      batch->csf.allocation_failed = true;
+      return (struct pan_ptr){0};
+   }
 
    csf_emit_draw_flags(ctx, MESA_PRIM_QUADS, true, dcd_flags0, dcd_flags1, NULL);
 
@@ -2632,6 +2673,8 @@ csf_kbase_init_context(struct panfrost_context *ctx)
 
    uint64_t first_chunk_va = kbase_kmod_heap_first_chunk(ctx->csf.kbase_heap);
    uint64_t heap_ctx_va = kbase_kmod_heap_context(ctx->csf.kbase_heap);
+   if (!first_chunk_va || !heap_ctx_va)
+      goto err_kbase_heap_desc_bo;
 
    ctx->csf.heap.desc_bo =
       panfrost_bo_create(dev, pan_size(TILER_HEAP), 0, "Tiler Heap");

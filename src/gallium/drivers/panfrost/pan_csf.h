@@ -91,6 +91,7 @@ struct panfrost_csf_batch {
    /* Pool used to allocate CS chunks. */
    struct panfrost_pool cs_chunk_pool;
 
+   bool allocation_failed;
    struct pan_ptr tiler_oom_ctx;
 
    struct mali_tiler_context_packed *pending_tiler_desc;
