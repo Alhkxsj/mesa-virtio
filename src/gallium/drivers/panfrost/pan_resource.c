@@ -2505,6 +2505,25 @@ panfrost_flush_buffer_range(struct panfrost_resource *rsrc, unsigned offset,
 }
 
 static void
+panfrost_dirty_const_buffer(struct panfrost_context *ctx,
+                            const struct pipe_resource *rsrc)
+{
+   if (!(rsrc->bind & PIPE_BIND_CONSTANT_BUFFER))
+      return;
+
+   for (unsigned stage = 0; stage < MESA_SHADER_STAGES; ++stage) {
+      struct panfrost_constant_buffer *cbuf = &ctx->constant_buffer[stage];
+      uint32_t mask = cbuf->enabled_mask;
+      for (unsigned i = 0; mask && i < ARRAY_SIZE(cbuf->cb); ++i, mask >>= 1) {
+         if ((mask & 1u) && cbuf->cb[i].buffer == rsrc) {
+            ctx->dirty_shader[stage] |= PAN_DIRTY_STAGE_CONST;
+            break;
+         }
+      }
+   }
+}
+
+static void
 panfrost_ptr_unmap(struct pipe_context *pctx, struct pipe_transfer *transfer)
 {
    PAN_TRACE_FUNC(PAN_TRACE_GL_RESOURCE);
@@ -2616,9 +2635,11 @@ panfrost_ptr_unmap(struct pipe_context *pctx, struct pipe_transfer *transfer)
       struct panfrost_buffer_transfer *buf =
          (struct panfrost_buffer_transfer *)trans;
       if ((transfer->usage & PIPE_MAP_WRITE) &&
-          !(transfer->usage & PIPE_MAP_FLUSH_EXPLICIT))
+          !(transfer->usage & PIPE_MAP_FLUSH_EXPLICIT)) {
          panfrost_flush_buffer_range(prsrc, transfer->box.x,
                                      transfer->box.width);
+         panfrost_dirty_const_buffer(ctx, &prsrc->base);
+      }
       if (buf->read_bo)
          panfrost_bo_unreference(buf->read_bo);
    } else if (transfer->usage & PIPE_MAP_WRITE) {
@@ -2642,9 +2663,11 @@ panfrost_ptr_flush_region(struct pipe_context *pctx,
    struct panfrost_transfer *trans = pan_transfer(transfer);
 
    if (transfer->resource->target == PIPE_BUFFER) {
-      if (transfer->usage & PIPE_MAP_WRITE)
+      if (transfer->usage & PIPE_MAP_WRITE) {
          panfrost_flush_buffer_range(rsc, (unsigned)transfer->box.x + box->x,
                                      box->width);
+         panfrost_dirty_const_buffer(pan_context(pctx), transfer->resource);
+      }
       return;
    }
 
