@@ -498,7 +498,6 @@ win32_bo_alloc_shared(struct kbase_os_device *dev, uint64_t size,
    if (!dev || !size || !out_bo || !out_desc)
       return -EINVAL;
 
-   int ret = 0;
    uint64_t aligned = (size + 4095ull) & ~4095ull;
    struct vkb_alloc_priv priv = {0};
    priv.magic = VKB_ALLOC_MAGIC;
