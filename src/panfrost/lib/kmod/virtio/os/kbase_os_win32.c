@@ -354,6 +354,32 @@ win32_flush(struct kbase_os_device *dev)
    return ntstatus_to_errno(st);
 }
 
+uint32_t
+kbase_os_win32_ctx_id(struct kbase_os_device *dev)
+{
+   return dev ? dev->ctx_id : 0;
+}
+
+int
+kbase_os_win32_query_surface(struct kbase_os_device *dev,
+                             uint32_t allocation_handle, struct vkb_surface_pkt *out)
+{
+   if (!dev || dev->ctx_id < 2 || !allocation_handle || !out)
+      return -EINVAL;
+
+   struct vkb_surface_pkt q = {0};
+   q.allocation = allocation_handle;
+   NTSTATUS st = win32_escape(dev, VKB_ESC_SURFACE_QUERY, &q, sizeof(q));
+   if (st < 0)
+      return ntstatus_to_errno(st);
+   if (q.allocation != allocation_handle || !q.res_id || !q.gpu_va ||
+       !q.size || q.gpu_va > UINT64_MAX - q.size)
+      return -EIO;
+
+   *out = q;
+   return 0;
+}
+
 static int
 win32_query_bo(struct kbase_os_device *dev, D3DKMT_HANDLE h_alloc,
                struct vkb_bo_query_pkt *out)

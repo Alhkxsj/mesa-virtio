@@ -110,7 +110,6 @@ struct Device
    HANDLE hDevice;
    HANDLE runtimeAdapter;
    HANDLE presentContext;
-   UINT ctxId;
    D3DDDI_DEVICECALLBACKS KTCallbacks;
    D3D10DDI_CORELAYER_DEVICECALLBACKS UMCallbacks;
    DXGI_DDI_BASE_CALLBACKS *pDXGIBaseCallbacks;
@@ -128,6 +127,10 @@ struct Device
    unsigned bound_vb_count;
 
    /* Cached pipeline state to avoid redundant Gallium dirty flags. */
+   void *default_rasterizer;
+   void *default_blend;
+   void *default_depth;
+   void *default_no_depth;
    void *bound_rasterizer;
    bool bound_rasterizer_valid;
    struct pipe_viewport_state bound_viewport;

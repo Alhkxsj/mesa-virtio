@@ -39,6 +39,12 @@
 #if defined(_WIN32) && defined(HAVE_PAN_KMOD_KBASE)
 #include "kmod/kbase_kmod.h"
 
+struct pan_kmod_dev *
+panfrost_screen_kmod(struct pipe_screen *screen)
+{
+   return pan_device(screen)->kmod.dev;
+}
+
 static void
 panfrost_get_device_luid(struct pipe_screen *screen, char *luid)
 {

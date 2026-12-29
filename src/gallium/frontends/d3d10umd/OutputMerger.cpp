@@ -879,6 +879,8 @@ SetBlendState(D3D10DDI_HDEVICE hDevice,      // IN
    Device *pDevice = CastDevice(hDevice);
    struct pipe_context *pipe = pDevice->pipe;
    void *state = CastPipeBlendState(hState);
+   if (!state)
+      state = pDevice->default_blend;
 
    if (!pDevice->bound_blend_valid || pDevice->bound_blend != state) {
       pipe->bind_blend_state(pipe, state);
@@ -918,7 +920,8 @@ static void
 BindDepthStencilState(Device *pDevice)
 {
    struct DepthStencilState *dss = pDevice->bound_dss;
-   void *handle = NULL;
+   void *handle = pDevice->fb.zsbuf.texture ? pDevice->default_depth
+                                              : pDevice->default_no_depth;
 
    if (dss)
       handle = pDevice->fb.zsbuf.texture ? dss->handle : dss->handle_no_zs;

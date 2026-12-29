@@ -33,6 +33,8 @@
 
 #include "Resource.h"
 #include "frontend/winsys_handle.h"
+#include "gallium/drivers/panfrost/pan_public.h"
+#include "panfrost/lib/kmod/kbase_surface.h"
 #include "panfrost/lib/kmod/virtio/os/vkb_wddm_abi.h"
 #include "Format.h"
 #include "State.h"
@@ -191,21 +193,6 @@ subResourceBox(struct pipe_resource *resource, // IN
  * ----------------------------------------------------------------------
  */
 
-template<typename T>
-static bool
-Escape(Device *d, UINT op, T &packet)
-{
-   packet.h.size = sizeof(packet);
-   packet.h.major = 1;
-   packet.h.op = op;
-   D3DDDICB_ESCAPE e = {};
-   e.hDevice = d->hDevice;
-   e.pPrivateDriverData = &packet;
-   e.PrivateDriverDataSize = sizeof(packet);
-   return d->KTCallbacks.pfnEscapeCb &&
-          SUCCEEDED(d->KTCallbacks.pfnEscapeCb(d->runtimeAdapter, &e));
-}
-
 static void
 ReleaseAllocation(Device *d, HANDLE rt)
 {
@@ -219,8 +206,8 @@ ImportSurface(Device *d, Resource *r, HANDLE rt, D3DKMT_HANDLE id,
               const vkb_alloc_priv *expected)
 {
    vkb_surface_pkt q = {};
-   q.allocation = id;
-   if (!d->KTCallbacks.pfnDeallocateCb || !id || !Escape(d, VKB_ESC_SURFACE_QUERY, q) || q.allocation != id ||
+   if (!d->KTCallbacks.pfnDeallocateCb ||
+       kbase_kmod_query_surface(panfrost_screen_kmod(d->pipe->screen), id, &q) ||
        !q.width || !q.height || q.width > 16384 || q.height > 16384 ||
        q.size < uint64_t(q.stride) * q.height ||
        (expected && (expected->width != q.width || expected->height != q.height ||
@@ -263,16 +250,12 @@ AllocateSurface(Device *d, Resource *r, HANDLE rt, const pipe_resource &t,
        t.nr_samples > 1 || desc->MapFlags || desc->pInitialDataUP ||
        !d->KTCallbacks.pfnAllocateCb || !d->KTCallbacks.pfnDeallocateCb)
       return DXGI_ERROR_UNSUPPORTED;
-   if (!d->ctxId) {
-      vkb_ctx_init_pkt init = {};
-      if (!Escape(d, VKB_ESC_CTX_INIT, init) || init.ctx_id < 2)
-         return E_FAIL;
-      d->ctxId = init.ctx_id;
-   }
    vkb_alloc_priv v = {};
    v.magic = VKB_ALLOC_MAGIC;
    v.kind = VKB_ALLOC_SHARED_DMAHEAP;
-   v.ctx_id = d->ctxId;
+   v.ctx_id = kbase_kmod_virtio_ctx_id(panfrost_screen_kmod(d->pipe->screen));
+   if (v.ctx_id < 2)
+      return E_FAIL;
    v.bo_flags = VKB_BO_SCANOUT;
    v.width = t.width0;
    v.height = t.height0;

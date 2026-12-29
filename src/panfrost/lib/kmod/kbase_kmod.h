@@ -14,7 +14,7 @@
 
 #ifdef _WIN32
 uint64_t kbase_kmod_luid(const struct pan_kmod_dev *dev);
-struct vkb_surface_pkt;
+#include "kbase_surface.h"
 struct pan_kmod_bo *kbase_import_nt(struct pan_kmod_dev *base, void *handle);
 struct pan_kmod_bo *kbase_import_surface(struct pan_kmod_dev *base,
                                          const struct vkb_surface_pkt *surface);

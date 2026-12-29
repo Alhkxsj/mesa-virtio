@@ -117,6 +117,9 @@ int kbase_virtio_alloc_host_visible(struct kbase_virtio_dev *vdev,
 
 #ifdef _WIN32
 struct vkb_surface_pkt;
+uint32_t kbase_virtio_ctx_id(struct kbase_virtio_dev *dev);
+int kbase_virtio_query_surface(struct kbase_virtio_dev *dev,
+                               uint32_t allocation_handle, struct vkb_surface_pkt *out);
 uint32_t kbase_virtio_open_nt(struct kbase_virtio_dev *vdev, void *handle,
                               struct vkb_surface_pkt *surface);
 #endif

@@ -14,6 +14,10 @@ struct pipe_screen;
 struct pipe_screen_config;
 struct renderonly;
 
+#ifdef _WIN32
+struct pan_kmod_dev *panfrost_screen_kmod(struct pipe_screen *screen);
+#endif
+
 struct pipe_screen *
 panfrost_create_screen(int fd, const struct pipe_screen_config *config,
                        struct renderonly *ro);

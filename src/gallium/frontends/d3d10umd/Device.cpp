@@ -96,6 +96,20 @@ CalcPrivateDeviceSize(D3D10DDI_HADAPTER hAdapter,                          // IN
  * ----------------------------------------------------------------------
  */
 
+static void
+DeleteDefaultStates(Device *d)
+{
+   auto pipe = d->pipe;
+   if (d->default_rasterizer)
+      pipe->delete_rasterizer_state(pipe, d->default_rasterizer);
+   if (d->default_blend)
+      pipe->delete_blend_state(pipe, d->default_blend);
+   if (d->default_depth)
+      pipe->delete_depth_stencil_alpha_state(pipe, d->default_depth);
+   if (d->default_no_depth)
+      pipe->delete_depth_stencil_alpha_state(pipe, d->default_no_depth);
+}
+
 HRESULT APIENTRY
 CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
              __in D3D10DDIARG_CREATEDEVICE *pCreateData) // IN
@@ -152,6 +166,28 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
       return E_OUTOFMEMORY;
    }
 
+   pipe_rasterizer_state rs = {};
+   rs.flatshade_first = true;
+   rs.cull_face = PIPE_FACE_BACK;
+   rs.half_pixel_center = true;
+   rs.clip_halfz = true;
+   rs.depth_clip_near = rs.depth_clip_far = true;
+   rs.depth_clamp = true;
+   rs.point_quad_rasterization = true;
+   rs.point_line_tri_clip = true;
+   rs.line_width = rs.point_size = 1.0f;
+   pDevice->default_rasterizer = pipe->create_rasterizer_state(pipe, &rs);
+
+   pipe_blend_state blend = {};
+   blend.rt[0].colormask = 0xf;
+   pDevice->default_blend = pipe->create_blend_state(pipe, &blend);
+
+   pipe_depth_stencil_alpha_state zs = {};
+   pDevice->default_no_depth = pipe->create_depth_stencil_alpha_state(pipe, &zs);
+   zs.depth_enabled = zs.depth_writemask = true;
+   zs.depth_func = PIPE_FUNC_LESS;
+   pDevice->default_depth = pipe->create_depth_stencil_alpha_state(pipe, &zs);
+
    pDevice->empty_vs = CreateEmptyShader(pDevice, MESA_SHADER_VERTEX);
    pDevice->empty_fs = CreateEmptyShader(pDevice, MESA_SHADER_FRAGMENT);
    const unsigned zero_size = 65536;
@@ -169,9 +205,12 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
          pipe_resource_reference(&pDevice->null_vertex_buffer, nullptr);
       }
    }
-   if (!pDevice->empty_vs || !pDevice->empty_fs || !pDevice->null_vertex_buffer) {
+   if (!pDevice->empty_vs || !pDevice->empty_fs || !pDevice->null_vertex_buffer ||
+       !pDevice->default_rasterizer || !pDevice->default_blend ||
+       !pDevice->default_depth || !pDevice->default_no_depth) {
+      DeleteDefaultStates(pDevice);
       pipe_resource_reference(&pDevice->null_vertex_buffer, nullptr);
-      fprintf(stderr, "VKB_D3D_DEVICE_INIT default shader creation failed vs=%u fs=%u\n",
+      fprintf(stderr, "VKB_D3D_DEVICE_INIT default state creation failed vs=%u fs=%u\n",
               pDevice->empty_vs != NULL, pDevice->empty_fs != NULL);
       if (pDevice->empty_fs)
          DeleteEmptyShader(pDevice, MESA_SHADER_FRAGMENT, pDevice->empty_fs);
@@ -195,6 +234,9 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
          pipe->set_constant_buffer(pipe, stage, i, &zero);
    }
 
+   pipe->bind_rasterizer_state(pipe, pDevice->default_rasterizer);
+   pipe->bind_blend_state(pipe, pDevice->default_blend);
+   pipe->bind_depth_stencil_alpha_state(pipe, pDevice->default_no_depth);
    pipe->bind_vs_state(pipe, pDevice->empty_vs);
    pipe->bind_fs_state(pipe, pDevice->empty_fs);
 
@@ -533,6 +575,7 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
    }
    cso_unbind_context(pDevice->cso);
    cso_destroy_context(pDevice->cso);
+   DeleteDefaultStates(pDevice);
 
    DeleteEmptyShader(pDevice, MESA_SHADER_FRAGMENT, pDevice->empty_fs);
    DeleteEmptyShader(pDevice, MESA_SHADER_VERTEX, pDevice->empty_vs);

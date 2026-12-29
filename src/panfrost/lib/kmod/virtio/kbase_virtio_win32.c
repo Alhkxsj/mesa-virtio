@@ -279,6 +279,21 @@ kbase_virtio_free_host_visible(struct kbase_virtio_dev *vdev,
 }
 
 uint32_t
+kbase_virtio_ctx_id(struct kbase_virtio_dev *vdev)
+{
+   return vdev ? kbase_os_win32_ctx_id(vdev->os_dev) : 0;
+}
+
+int
+kbase_virtio_query_surface(struct kbase_virtio_dev *vdev,
+                           uint32_t allocation_handle, struct vkb_surface_pkt *out)
+{
+   if (!vdev)
+      return -EINVAL;
+   return kbase_os_win32_query_surface(vdev->os_dev, allocation_handle, out);
+}
+
+uint32_t
 kbase_virtio_open_nt(struct kbase_virtio_dev *vdev, void *handle,
                       struct vkb_surface_pkt *surface)
 {

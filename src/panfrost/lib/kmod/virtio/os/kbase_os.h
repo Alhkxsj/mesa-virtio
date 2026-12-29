@@ -84,6 +84,13 @@ struct kbase_os_ops {
    void (*fence_destroy)(struct kbase_os_fence *fence);
 };
 
+#ifdef _WIN32
+struct vkb_surface_pkt;
+uint32_t kbase_os_win32_ctx_id(struct kbase_os_device *dev);
+int kbase_os_win32_query_surface(struct kbase_os_device *dev,
+                                 uint32_t allocation_handle, struct vkb_surface_pkt *out);
+#endif
+
 /* Active platform backend selector */
 const struct kbase_os_ops *kbase_os_default_ops(void);
 const struct kbase_os_ops *kbase_os_mock_ops(void);

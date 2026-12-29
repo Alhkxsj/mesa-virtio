@@ -1497,6 +1497,19 @@ err_close: {
 #ifdef _WIN32
 #include "virtio/os/vkb_wddm_abi.h"
 
+uint32_t
+kbase_kmod_virtio_ctx_id(struct pan_kmod_dev *dev)
+{
+   return kbase_virtio_ctx_id(kbase_kmod_dev_virtio(dev));
+}
+
+int
+kbase_kmod_query_surface(struct pan_kmod_dev *dev, uint32_t allocation_handle,
+                         struct vkb_surface_pkt *out)
+{
+   return kbase_virtio_query_surface(kbase_kmod_dev_virtio(dev), allocation_handle, out);
+}
+
 struct pan_kmod_bo *
 kbase_import_surface(struct pan_kmod_dev *base, const struct vkb_surface_pkt *surface)
 {

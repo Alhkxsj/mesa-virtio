@@ -332,6 +332,8 @@ SetRasterizerState(D3D10DDI_HDEVICE hDevice,                   // IN
    Device *pDevice = CastDevice(hDevice);
    struct pipe_context *pipe = pDevice->pipe;
    void *state = CastPipeRasterizerState(hRasterizerState);
+   if (!state)
+      state = pDevice->default_rasterizer;
 
    if (!pDevice->bound_rasterizer_valid || pDevice->bound_rasterizer != state) {
       pipe->bind_rasterizer_state(pipe, state);
