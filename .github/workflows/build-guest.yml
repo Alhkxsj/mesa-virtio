@@ -155,7 +155,22 @@ jobs:
           & $exe.FullName --version
       - name: Build Windows ARM64 vulkan_panfrost.dll and libgallium_wgl.dll
         shell: pwsh
-        run: .\build-win-arm64.ps1 -PrecompDir .\precomp -OutDir .\dist-win-arm64 -WithWgl
+        run: |
+          .\build-win-arm64.ps1 -PrecompDir .\precomp -OutDir .\dist-win-arm64 -WithWgl 2>&1 |
+            Tee-Object -FilePath "$env:RUNNER_TEMP\win-arm64.log"
+      - name: Check Windows driver and smoke test warnings
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP\win-arm64.log"
+          $paths = '(?:^|[\\/\s])(?:d3d10umd[\\/]|(?:vkb_dxgi\.cpp|wsi_common_win32\.cpp|targets[\\/]wgl[\\/]wgl\.c|stw_(?:framebuffer\.[ch]|winsys\.h)|kbase_(?:os|virtio)_win32\.c|pan_csf\.c|panfrost_smoke\w*\.c)\b)'
+          $warnings = Select-String -Path $log -Pattern "($paths).*\bwarning(?: [A-Z]+\d+)?:"
+          if ($warnings) {
+            $warnings.Line
+            throw "Windows driver build emitted $($warnings.Count) warning(s)"
+          }
+          if (!(Test-Path -PathType Leaf .\dist-win-arm64\opengl\panfrost_smoke.exe)) {
+            throw "Missing panfrost_smoke.exe"
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: virtio-kbase-win-arm64-panvk

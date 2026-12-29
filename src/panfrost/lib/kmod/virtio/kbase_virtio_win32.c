@@ -19,6 +19,14 @@
 #include "os/kbase_os.h"
 #include "os/vkb_wddm_abi.h"
 
+static int
+vkb_response_errno(int32_t ret)
+{
+   if (!ret || ret == INT32_MIN)
+      return EIO;
+   return ret < 0 ? -ret : ret;
+}
+
 static inline uint64_t
 vkb_align64(uint64_t v, uint64_t a)
 {
@@ -58,6 +66,10 @@ bo_table_insert(struct kbase_virtio_dev *vdev, struct kbase_os_bo *bo)
          mtx_unlock(&vdev->bo_table_lock);
          return i;
       }
+   }
+   if (vdev->bo_table_cap > UINT32_MAX / 2) {
+      mtx_unlock(&vdev->bo_table_lock);
+      return 0;
    }
    uint32_t new_cap = vdev->bo_table_cap ? vdev->bo_table_cap * 2u : 256u;
    struct kbase_os_bo **grown =
@@ -128,8 +140,17 @@ kbase_virtio_connect(int fd)
    }
    vdev->os_dev = os_dev;
    vdev->os_ops = ops;
-   mtx_init(&vdev->bo_table_lock, mtx_plain);
-   mtx_init(&vdev->cache_lock, mtx_plain);
+   if (mtx_init(&vdev->bo_table_lock, mtx_plain) != thrd_success) {
+      ops->close_device(os_dev);
+      free(vdev);
+      errno = ENOMEM;
+      return NULL;
+   }
+   if (mtx_init(&vdev->cache_lock, mtx_plain) != thrd_success) {
+      kbase_virtio_disconnect(vdev);
+      errno = ENOMEM;
+      return NULL;
+   }
    vdev->cache_lock_init = true;
 
    struct kbase_os_adapter_info info = {0};
@@ -216,7 +237,7 @@ kbase_virtio_get_timeinfo(struct kbase_virtio_dev *vdev,
    if (win32_ccmd_call(vdev, &req, sizeof(req), &rsp, sizeof(rsp)) < 0)
       return -1;
    if (rsp.ret) {
-      errno = rsp.ret < 0 ? -rsp.ret : rsp.ret;
+      errno = vkb_response_errno(rsp.ret);
       return -1;
    }
    if (sec) *sec = rsp.sec;
@@ -376,6 +397,10 @@ kbase_virtio_alloc_gpu_only(struct kbase_virtio_dev *vdev,
                             uint64_t size, uint32_t flags, uint32_t mem_group,
                             uint32_t *out_host_bo_id, uint64_t *out_gpu_va)
 {
+   if (size > UINT64_MAX - 4095) {
+      errno = EINVAL;
+      return -1;
+   }
    struct vkbase_ccmd_bo_alloc_req req = {
       .hdr = { .cmd = VKBASE_CCMD_BO_ALLOC, .len = sizeof(req) },
       .size = vkb_align64(size ? size : 4096ull, 4096ull),
@@ -386,7 +411,7 @@ kbase_virtio_alloc_gpu_only(struct kbase_virtio_dev *vdev,
    if (win32_ccmd_call(vdev, &req, sizeof(req), &rsp, sizeof(rsp)) < 0)
       return -1;
    if (rsp.ret || !rsp.bo_id) {
-      errno = rsp.ret ? (rsp.ret < 0 ? -rsp.ret : rsp.ret) : EIO;
+      errno = vkb_response_errno(rsp.ret);
       return -1;
    }
    *out_host_bo_id = rsp.bo_id;
@@ -416,7 +441,7 @@ int
 kbase_virtio_event_io(struct kbase_virtio_dev *vdev, uint32_t id,
                       uint64_t offset, void *data, uint64_t size, bool write)
 {
-   if (!size || size > 64 || (size & 7u)) {
+   if (!data || !size || size > 64 || (size & 7u)) {
       errno = EINVAL;
       return -1;
    }
@@ -433,7 +458,7 @@ kbase_virtio_event_io(struct kbase_virtio_dev *vdev, uint32_t id,
    if (win32_ccmd_call(vdev, &req, sizeof(req), &rsp, sizeof(rsp)) < 0)
       return -1;
    if (rsp.ret) {
-      errno = rsp.ret < 0 ? -rsp.ret : rsp.ret;
+      errno = vkb_response_errno(rsp.ret);
       return -1;
    }
    if (!write)
@@ -445,9 +470,13 @@ int
 kbase_virtio_bo_write(struct kbase_virtio_dev *vdev, uint32_t host_bo_id,
                       uint64_t offset, const void *data, uint64_t size)
 {
+   if (size && (!data || offset > UINT64_MAX - size)) {
+      errno = EINVAL;
+      return -1;
+   }
    const uint8_t *src = (const uint8_t *)data;
    const size_t max_chunk = (VKB_MAX_REQUEST - sizeof(struct vkbase_ccmd_bo_write_req)) & ~7u;
-   uint8_t buf[VKB_MAX_REQUEST];
+   _Alignas(8) uint8_t buf[VKB_MAX_REQUEST];
    uint64_t pos = 0;
 
    while (pos < size) {
@@ -466,7 +495,7 @@ kbase_virtio_bo_write(struct kbase_virtio_dev *vdev, uint32_t host_bo_id,
       if (win32_ccmd_call(vdev, req, total, &rsp, sizeof(rsp)) < 0)
          return -1;
       if (rsp.ret) {
-         errno = rsp.ret < 0 ? -rsp.ret : rsp.ret;
+         errno = vkb_response_errno(rsp.ret);
          return -1;
       }
       pos += chunk;
@@ -490,7 +519,7 @@ kbase_virtio_bo_alias_create(struct kbase_virtio_dev *vdev,
    if (win32_ccmd_call(vdev, &req, sizeof(req), &rsp, sizeof(rsp)) < 0)
       return -1;
    if (rsp.ret || !rsp.bo_id) {
-      errno = rsp.ret ? (rsp.ret < 0 ? -rsp.ret : rsp.ret) : EIO;
+      errno = vkb_response_errno(rsp.ret);
       return -1;
    }
    *out_host_bo_id = rsp.bo_id;
@@ -533,7 +562,7 @@ kbase_virtio_heap_create(struct kbase_virtio_dev *vdev,
    if (win32_ccmd_call(vdev, &req, sizeof(req), &rsp, sizeof(rsp)) < 0)
       return -1;
    if (rsp.ret || !rsp.heap_id) {
-      errno = rsp.ret ? (rsp.ret < 0 ? -rsp.ret : rsp.ret) : EIO;
+      errno = vkb_response_errno(rsp.ret);
       return -1;
    }
    *out_heap_id = rsp.heap_id;
@@ -578,7 +607,7 @@ kbase_virtio_csg_create(struct kbase_virtio_dev *vdev,
    if (win32_ccmd_call(vdev, &req, sizeof(req), &rsp, sizeof(rsp)) < 0)
       return -1;
    if (rsp.ret || !rsp.csg_id) {
-      errno = rsp.ret ? (rsp.ret < 0 ? -rsp.ret : rsp.ret) : EIO;
+      errno = vkb_response_errno(rsp.ret);
       return -1;
    }
    *out_csg_id = rsp.csg_id;
@@ -615,7 +644,7 @@ kbase_virtio_queue_create(struct kbase_virtio_dev *vdev,
    if (win32_ccmd_call(vdev, &req, sizeof(req), &rsp, sizeof(rsp)) < 0)
       return -1;
    if (rsp.ret || !rsp.queue_id) {
-      errno = rsp.ret ? (rsp.ret < 0 ? -rsp.ret : rsp.ret) : EIO;
+      errno = vkb_response_errno(rsp.ret);
       return -1;
    }
    *out_queue_id = rsp.queue_id;
@@ -623,7 +652,7 @@ kbase_virtio_queue_create(struct kbase_virtio_dev *vdev,
       *out_ring_gpu_va = rsp.ring_gpu_va;
    if (out_seqno_gpu_va)
       *out_seqno_gpu_va = rsp.seqno_gpu_va;
-   if (rsp.queue_id >= 1 && rsp.queue_id <= VKBASE_SHMEM_MAX_QUEUES) {
+   if (rsp.queue_id <= VKBASE_SHMEM_MAX_QUEUES) {
       uint32_t idx = rsp.queue_id - 1u;
       vdev->queue_seqno_va[idx] = rsp.seqno_gpu_va;
       vdev->queue_ring_size[idx] = ring_size;
@@ -658,13 +687,17 @@ kbase_virtio_csf_submit(struct kbase_virtio_dev *vdev,
       *out_fence_fd = -1;
    size_t hdr_bytes = sizeof(struct vkbase_ccmd_csf_submit_req) +
                       (size_t)nr_entries * sizeof(struct vkbase_csf_submit_entry);
-   size_t total = vkb_align_sz(hdr_bytes + payload_size, 8);
-   if (total > VKB_MAX_REQUEST) {
+   if (!entries || !nr_entries) {
+      errno = EINVAL;
+      return -1;
+   }
+   if (hdr_bytes > VKB_MAX_REQUEST || payload_size > VKB_MAX_REQUEST - hdr_bytes) {
       errno = EMSGSIZE;
       return -1;
    }
 
-   uint8_t buf[VKB_MAX_REQUEST];
+   size_t total = vkb_align_sz(hdr_bytes + payload_size, 8);
+   _Alignas(8) uint8_t buf[VKB_MAX_REQUEST];
    memset(buf, 0, total);
    struct vkbase_ccmd_csf_submit_req *req = (struct vkbase_ccmd_csf_submit_req *)buf;
    req->hdr.cmd = VKBASE_CCMD_CSF_SUBMIT;
@@ -675,15 +708,22 @@ kbase_virtio_csf_submit(struct kbase_virtio_dev *vdev,
           (size_t)nr_entries * sizeof(struct vkbase_csf_submit_entry));
    uint8_t *dst = buf + hdr_bytes;
    for (uint32_t i = 0; i < nr_entries; i++) {
-      if (entries[i].cmd_size)
-         memcpy(dst + entries[i].cmd_offset, commands[i], entries[i].cmd_size);
+      const struct vkbase_csf_submit_entry *entry = &entries[i];
+      if (!entry->cmd_size)
+         continue;
+      if (!commands || !commands[i] || entry->cmd_offset > payload_size ||
+          entry->cmd_size > payload_size - entry->cmd_offset) {
+         errno = EINVAL;
+         return -1;
+      }
+      memcpy(dst + entry->cmd_offset, commands[i], entry->cmd_size);
    }
 
    struct vkbase_ccmd_csf_submit_rsp rsp = {0};
    if (win32_ccmd_call(vdev, req, total, &rsp, sizeof(rsp)) < 0)
       return -1;
    if (rsp.ret) {
-      errno = rsp.ret < 0 ? -rsp.ret : rsp.ret;
+      errno = vkb_response_errno(rsp.ret);
       return -1;
    }
    return 0;
@@ -726,7 +766,7 @@ kbase_virtio_queue_wait(struct kbase_virtio_dev *vdev,
             errno = ETIMEDOUT;
             return -1;
          }
-         uint64_t rem_ms = (deadline_ns - now + 999999ull) / 1000000ull;
+         uint64_t rem_ms = 1 + (deadline_ns - now - 1) / 1000000ull;
          slice_ms = rem_ms > 5000u ? 5000u : (uint32_t)rem_ms;
       }
 
@@ -822,7 +862,7 @@ kbase_virtio_scanout_bind(struct kbase_virtio_dev *vdev,
    if (win32_ccmd_call(vdev, &req, sizeof(req), &rsp, sizeof(rsp)) < 0)
       return -1;
    if (rsp.ret) {
-      errno = rsp.ret < 0 ? -rsp.ret : rsp.ret;
+      errno = vkb_response_errno(rsp.ret);
       return -1;
    }
    return 0;

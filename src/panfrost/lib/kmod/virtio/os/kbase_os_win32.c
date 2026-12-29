@@ -93,11 +93,9 @@ ntstatus_to_errno(NTSTATUS s)
 static uint64_t
 win32_monotonic_ns(void)
 {
-   static LARGE_INTEGER freq = {0};
-   LARGE_INTEGER ctr;
-   if (!freq.QuadPart)
-      QueryPerformanceFrequency(&freq);
-   if (!freq.QuadPart || !QueryPerformanceCounter(&ctr))
+   LARGE_INTEGER freq, ctr;
+   if (!QueryPerformanceFrequency(&freq) || !freq.QuadPart ||
+       !QueryPerformanceCounter(&ctr))
       return 0;
    uint64_t sec = (uint64_t)(ctr.QuadPart / freq.QuadPart);
    uint64_t rem = (uint64_t)(ctr.QuadPart % freq.QuadPart);
@@ -105,7 +103,7 @@ win32_monotonic_ns(void)
 }
 
 static NTSTATUS
-win32_escape(struct kbase_os_device *dev, uint32_t op, void *pkt, uint32_t pkt_size)
+win32_escape(const struct kbase_os_device *dev, uint32_t op, void *pkt, uint32_t pkt_size)
 {
    struct vkb_header *h = (struct vkb_header *)pkt;
    h->size = pkt_size;
@@ -288,7 +286,9 @@ win32_context_status(struct kbase_os_device *dev)
 {
    if (!dev)
       return -EINVAL;
+   EnterCriticalSection(&dev->io_lock);
    uint32_t st = dev->context_status;
+   LeaveCriticalSection(&dev->io_lock);
    if (st)
       return -(int)(st <= 4095u ? st : (uint32_t)EIO);
    return 0;
@@ -397,7 +397,7 @@ win32_bo_alloc_arena(struct kbase_os_device *dev, uint64_t size,
                      struct kbase_os_bo_desc *out_desc)
 {
    (void)want_wc;
-   if (!dev || !size || !out_bo || !out_desc)
+   if (!dev || !size || size > UINT64_MAX - 4095 || !out_bo || !out_desc)
       return -EINVAL;
 
    int ret = 0;
@@ -527,7 +527,7 @@ win32_bo_alloc_shared(struct kbase_os_device *dev, uint64_t size,
                       struct kbase_os_bo **out_bo,
                       struct kbase_os_bo_desc *out_desc)
 {
-   if (!dev || !size || !out_bo || !out_desc)
+   if (!dev || !size || size > UINT64_MAX - 4095 || !out_bo || !out_desc)
       return -EINVAL;
 
    uint64_t aligned = (size + 4095ull) & ~4095ull;
@@ -627,6 +627,14 @@ win32_bo_import_native(struct kbase_os_device *dev, const void *native_handle,
    uint8_t *priv_buf = qi.TotalPrivateDriverDataSize ? calloc(1, qi.TotalPrivateDriverDataSize) : NULL;
    uint8_t *res_buf = qi.ResourcePrivateDriverDataSize ? calloc(1, qi.ResourcePrivateDriverDataSize) : NULL;
    uint8_t *rt_buf = qi.PrivateRuntimeDataSize ? calloc(1, qi.PrivateRuntimeDataSize) : NULL;
+   if ((qi.TotalPrivateDriverDataSize && !priv_buf) ||
+       (qi.ResourcePrivateDriverDataSize && !res_buf) ||
+       (qi.PrivateRuntimeDataSize && !rt_buf)) {
+      free(priv_buf);
+      free(res_buf);
+      free(rt_buf);
+      return -ENOMEM;
+   }
    D3DDDI_OPENALLOCATIONINFO2 open_info = {0};
    D3DKMT_OPENRESOURCEFROMNTHANDLE o = {0};
    o.hDevice = dev->h_device;
@@ -735,7 +743,7 @@ win32_fence_wait_abs(struct kbase_os_fence *fence, uint64_t abs_timeout_ns)
    if (abs_timeout_ns == UINT64_MAX) {
       ms = INFINITE;
    } else if (abs_timeout_ns > now) {
-      uint64_t delta_ms = (abs_timeout_ns - now + 999999ull) / 1000000ull;
+      uint64_t delta_ms = 1 + (abs_timeout_ns - now - 1) / 1000000ull;
       ms = delta_ms > 0xfffffffeull ? 0xfffffffeul : (DWORD)delta_ms;
    }
 
@@ -817,7 +825,10 @@ kbase_os_win32_cached_queue_seqno(struct kbase_os_device *dev, uint32_t slot)
 {
    if (!dev || slot >= 64u)
       return 0;
-   return dev->queue_seqno[slot];
+   EnterCriticalSection(&dev->io_lock);
+   uint64_t seqno = dev->queue_seqno[slot];
+   LeaveCriticalSection(&dev->io_lock);
+   return seqno;
 }
 
 static const struct kbase_os_ops g_win32_ops = {

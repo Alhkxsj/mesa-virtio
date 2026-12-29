@@ -595,8 +595,14 @@ CreateVertexShader(D3D10DDI_HDEVICE hDevice,                                  //
    memset(&pShader->state, 0, sizeof pShader->state);
    pShader->state.tokens = Shader_tgsi_translate(pCode, pShader->output_mapping);
 
-   pShader->handle = pipe->create_vs_state(pipe, &pShader->state);
-
+   pShader->handle = pShader->state.tokens ?
+      pipe->create_vs_state(pipe, &pShader->state) : NULL;
+   if (!pShader->handle) {
+      if (pShader->state.tokens)
+         ureg_free_tokens(pShader->state.tokens);
+      pShader->state.tokens = NULL;
+      SetError(hDevice, E_FAIL);
+   }
 }
 
 
@@ -726,7 +732,6 @@ CreateGeometryShader(D3D10DDI_HDEVICE hDevice,                                //
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
    Shader *pShader = CastShader(hShader);
 
    pShader->type = MESA_SHADER_GEOMETRY;
@@ -759,7 +764,6 @@ GsSetShader(D3D10DDI_HDEVICE hDevice,  // IN
 
    Device *pDevice = CastDevice(hDevice);
    struct pipe_context *pipe = CastPipeContext(hDevice);
-   void *state = CastPipeShader(hShader);
    Shader *pShader = CastShader(hShader);
 
    if (pShader && !pShader->state.tokens &&
@@ -898,7 +902,6 @@ CreateGeometryShaderWithStreamOutput(
 {
    LOG_ENTRYPOINT();
 
-   struct pipe_context *pipe = CastPipeContext(hDevice);
    Shader *pShader = CastShader(hShader);
    int total_components[PIPE_MAX_SO_BUFFERS] = {0};
    unsigned num_holes = 0;
@@ -910,6 +913,12 @@ CreateGeometryShaderWithStreamOutput(
    if (pData->pShaderCode) {
       pShader->state.tokens = Shader_tgsi_translate(pData->pShaderCode,
                                                     pShader->output_mapping);
+      if (!pShader->state.tokens) {
+         pShader->handle = NULL;
+         pShader->output_resolved = false;
+         SetError(hDevice, E_FAIL);
+         return;
+      }
    }
    pShader->output_resolved = (pShader->state.tokens != NULL);
 
@@ -992,7 +1001,6 @@ CreateGeometryShaderWithStreamOutput11(
 {
    (void)hRTShader;
    (void)pSignatures;
-   struct pipe_context *pipe = CastPipeContext(hDevice);
    Shader *pShader = CastShader(hShader);
    int total_components[PIPE_MAX_SO_BUFFERS] = {0};
    unsigned num_holes = 0;
@@ -1003,6 +1011,12 @@ CreateGeometryShaderWithStreamOutput11(
    if (pData->pShaderCode) {
       pShader->state.tokens = Shader_tgsi_translate(pData->pShaderCode,
                                                     pShader->output_mapping);
+      if (!pShader->state.tokens) {
+         pShader->handle = NULL;
+         pShader->output_resolved = false;
+         SetError(hDevice, E_FAIL);
+         return;
+      }
    }
    pShader->output_resolved = (pShader->state.tokens != NULL);
 
@@ -1152,8 +1166,14 @@ CreatePixelShader(D3D10DDI_HDEVICE hDevice,                                // IN
    pShader->state.tokens = Shader_tgsi_translate(pShaderCode,
                                                  pShader->output_mapping);
 
-   pShader->handle = pipe->create_fs_state(pipe, &pShader->state);
-
+   pShader->handle = pShader->state.tokens ?
+      pipe->create_fs_state(pipe, &pShader->state) : NULL;
+   if (!pShader->handle) {
+      if (pShader->state.tokens)
+         ureg_free_tokens(pShader->state.tokens);
+      pShader->state.tokens = NULL;
+      SetError(hDevice, E_FAIL);
+   }
 }
 
 

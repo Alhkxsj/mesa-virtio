@@ -57,6 +57,8 @@ struct wsi_win32 {
    const VkAllocationCallbacks *alloc;
    VkPhysicalDevice physical_device;
    struct {
+      HMODULE dxgi_mod;
+      HMODULE dcomp_mod;
       IDXGIFactory4 *factory;
       IDCompositionDevice *dcomp;
    } dxgi;
@@ -110,8 +112,6 @@ struct wsi_win32_swapchain {
    uint64_t                     flip_sequence;
    VkResult                     status;
    VkExtent2D                 extent;
-   HWND wnd;
-   HDC chain_dc;
    struct wsi_win32_image     images[0];
 };
 
@@ -185,8 +185,6 @@ wsi_win32_surface_get_capabilities(VkIcdSurfaceBase *surf,
    RECT win_rect;
    if (!GetClientRect(surface->hwnd, &win_rect))
       return VK_ERROR_SURFACE_LOST_KHR;
-
-   caps->surfaceCapabilities.minImageCount = 1;
 
    if (!wsi_device->sw && wsi_device->win32.get_d3d12_command_queue) {
       /* DXGI doesn't support random presenting order (images need to
@@ -589,47 +587,39 @@ wsi_dxgi_configure_image(const struct wsi_swapchain *chain,
 }
 
 static VkResult
-wsi_win32_image_init(VkDevice device_h,
-                     struct wsi_win32_swapchain *chain,
-                     const VkSwapchainCreateInfoKHR *create_info,
-                     const VkAllocationCallbacks *allocator,
-                     struct wsi_win32_image *image)
+wsi_win32_init_sw_image(struct wsi_win32_swapchain *chain,
+                        struct wsi_win32_image *image)
 {
-   VkResult result = wsi_create_image(&chain->base, &chain->base.image_info,
-                                      &image->base);
-   if (result != VK_SUCCESS)
-      return result;
+   if (chain->extent.width > INT32_MAX / 4 || chain->extent.height > INT32_MAX)
+      return VK_ERROR_INITIALIZATION_FAILED;
 
-   VkIcdSurfaceWin32 *win32_surface = (VkIcdSurfaceWin32 *)create_info->surface;
-   chain->wnd = win32_surface->hwnd;
-   image->chain = chain;
+   HWND wnd = chain->surface->base.hwnd;
+   HDC dc = GetDC(wnd);
+   if (!dc)
+      return VK_ERROR_SURFACE_LOST_KHR;
+   image->sw.dc = CreateCompatibleDC(dc);
+   ReleaseDC(wnd, dc);
+   if (!image->sw.dc)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
 
-   if (chain->display || chain->dxgi)
-      return VK_SUCCESS;
-
-   chain->chain_dc = GetDC(chain->wnd);
-   image->sw.dc = CreateCompatibleDC(chain->chain_dc);
-   HBITMAP bmp = NULL;
-
-   BITMAPINFO info = { 0 };
-   info.bmiHeader.biSize = sizeof(BITMAPINFO);
-   info.bmiHeader.biWidth = create_info->imageExtent.width;
-   info.bmiHeader.biHeight = -create_info->imageExtent.height;
+   BITMAPINFO info = {};
+   info.bmiHeader.biSize = sizeof(info.bmiHeader);
+   info.bmiHeader.biWidth = static_cast<LONG>(chain->extent.width);
+   info.bmiHeader.biHeight = -static_cast<LONG>(chain->extent.height);
    info.bmiHeader.biPlanes = 1;
    info.bmiHeader.biBitCount = 32;
    info.bmiHeader.biCompression = BI_RGB;
 
-   bmp = CreateDIBSection(image->sw.dc, &info, DIB_RGB_COLORS, &image->sw.ppvBits, NULL, 0);
-   assert(bmp && image->sw.ppvBits);
-
-   SelectObject(image->sw.dc, bmp);
+   image->sw.bmp = CreateDIBSection(image->sw.dc, &info, DIB_RGB_COLORS,
+                                    &image->sw.ppvBits, NULL, 0);
+   if (!image->sw.bmp || !image->sw.ppvBits)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
 
    BITMAP header;
-   int status = GetObject(bmp, sizeof(BITMAP), &header);
-   (void)status;
+   if (!SelectObject(image->sw.dc, image->sw.bmp) ||
+       !GetObject(image->sw.bmp, sizeof(header), &header))
+      return VK_ERROR_INITIALIZATION_FAILED;
    image->sw.bmp_row_pitch = header.bmWidthBytes;
-   image->sw.bmp = bmp;
-
    return VK_SUCCESS;
 }
 
@@ -643,7 +633,7 @@ wsi_win32_image_finish(struct wsi_win32_swapchain *chain,
 
    if (image->sw.dc)
       DeleteDC(image->sw.dc);
-   if(image->sw.bmp)
+   if (image->sw.bmp)
       DeleteObject(image->sw.bmp);
    wsi_destroy_image(&chain->base, &image->base);
    vkb_frame_destroy(image->frame);
@@ -660,7 +650,6 @@ wsi_win32_swapchain_destroy(struct wsi_swapchain *drv_chain,
       wsi_win32_image_finish(chain, allocator, &chain->images[i]);
 
    vkb_display_destroy(chain->display);
-   DeleteDC(chain->chain_dc);
 
    if (chain->surface->current_swapchain == chain)
       chain->surface->current_swapchain = NULL;
@@ -888,8 +877,16 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
       dptr += image->sw.bmp_row_pitch;
       ptr += image->base.row_pitches[0];
    }
-   if (!StretchBlt(chain->chain_dc, 0, 0, chain->extent.width, chain->extent.height, image->sw.dc, 0, 0, chain->extent.width, chain->extent.height, SRCCOPY))
-      chain->status = VK_ERROR_MEMORY_MAP_FAILED;
+   HWND wnd = chain->surface->base.hwnd;
+   HDC dc = GetDC(wnd);
+   if (dc) {
+      if (!StretchBlt(dc, 0, 0, chain->extent.width, chain->extent.height,
+                      image->sw.dc, 0, 0, chain->extent.width, chain->extent.height, SRCCOPY))
+         chain->status = VK_ERROR_MEMORY_MAP_FAILED;
+      ReleaseDC(wnd, dc);
+   } else {
+      chain->status = VK_ERROR_SURFACE_LOST_KHR;
+   }
 
    wsi_win32_set_image_idle(chain, image);
 
@@ -948,11 +945,13 @@ wsi_win32_surface_create_swapchain_dxgi(
       desc.BufferUsage |= DXGI_USAGE_RENDER_TARGET_OUTPUT;
 
    IDXGISwapChain1 *swapchain1;
-   if (FAILED(factory->CreateSwapChainForComposition(queue, &desc, NULL, &swapchain1)) ||
-       FAILED(swapchain1->QueryInterface(&chain->dxgi)))
+   if (FAILED(factory->CreateSwapChainForComposition(queue, &desc, NULL, &swapchain1)))
       return VK_ERROR_INITIALIZATION_FAILED;
 
+   HRESULT hr = swapchain1->QueryInterface(&chain->dxgi);
    swapchain1->Release();
+   if (FAILED(hr))
+      return VK_ERROR_INITIALIZATION_FAILED;
 
    if (!surface->target &&
        FAILED(wsi->dxgi.dcomp->CreateTargetForHwnd(surface->base.hwnd, false, &surface->target)))
@@ -1070,16 +1069,23 @@ wsi_win32_surface_create_swapchain(
          goto fail;
    }
 
-   for (uint32_t image = 0; image < num_images; image++) {
-      result = wsi_win32_image_init(device, chain,
-                                    create_info, allocator,
-                                    &chain->images[image]);
+   for (uint32_t i = 0; i < num_images; i++) {
+      struct wsi_win32_image *image = &chain->images[i];
+      result = wsi_create_image(&chain->base, &chain->base.image_info, &image->base);
       if (result != VK_SUCCESS) {
-         vkb_frame_destroy(chain->images[image].frame);
+         if (image->dxgi.swapchain_res)
+            image->dxgi.swapchain_res->Release();
+         vkb_frame_destroy(image->frame);
          goto fail;
       }
 
+      image->chain = chain;
       chain->base.image_count++;
+      if (!chain->display && !chain->dxgi) {
+         result = wsi_win32_init_sw_image(chain, image);
+         if (result != VK_SUCCESS)
+            goto fail;
+      }
    }
 
    *swapchain_out = &chain->base;
@@ -1097,9 +1103,8 @@ fail:
 }
 
 static IDXGIFactory4 *
-dxgi_get_factory(bool debug)
+dxgi_get_factory(HMODULE dxgi_mod, bool debug)
 {
-   HMODULE dxgi_mod = LoadLibraryA("DXGI.DLL");
    if (!dxgi_mod) {
       return NULL;
    }
@@ -1126,9 +1131,8 @@ dxgi_get_factory(bool debug)
 }
 
 static IDCompositionDevice *
-dcomp_get_device()
+dcomp_get_device(HMODULE dcomp_mod)
 {
-   HMODULE dcomp_mod = LoadLibraryA("DComp.DLL");
    if (!dcomp_mod) {
       return NULL;
    }
@@ -1148,6 +1152,19 @@ dcomp_get_device()
    }
 
    return device;
+}
+
+static void
+wsi_win32_finish_dxgi(struct wsi_win32 *wsi)
+{
+   if (wsi->dxgi.dcomp)
+      wsi->dxgi.dcomp->Release();
+   if (wsi->dxgi.factory)
+      wsi->dxgi.factory->Release();
+   if (wsi->dxgi.dcomp_mod)
+      FreeLibrary(wsi->dxgi.dcomp_mod);
+   if (wsi->dxgi.dxgi_mod)
+      FreeLibrary(wsi->dxgi.dxgi_mod);
 }
 
 VkResult
@@ -1170,15 +1187,14 @@ wsi_win32_init_wsi(struct wsi_device *wsi_device,
    wsi->wsi = wsi_device;
 
    if (!wsi_device->sw && !wsi_device->win32.shared_d3d11_luid) {
-      wsi->dxgi.factory = dxgi_get_factory(WSI_DEBUG & WSI_DEBUG_DXGI);
-      if (!wsi->dxgi.factory) {
-         vk_free(alloc, wsi);
-         result = VK_ERROR_INITIALIZATION_FAILED;
-         goto fail;
+      wsi->dxgi.dxgi_mod = LoadLibraryExW(L"dxgi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+      wsi->dxgi.factory = dxgi_get_factory(wsi->dxgi.dxgi_mod, WSI_DEBUG & WSI_DEBUG_DXGI);
+      if (wsi->dxgi.factory) {
+         wsi->dxgi.dcomp_mod = LoadLibraryExW(L"dcomp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+         wsi->dxgi.dcomp = dcomp_get_device(wsi->dxgi.dcomp_mod);
       }
-      wsi->dxgi.dcomp = dcomp_get_device();
       if (!wsi->dxgi.dcomp) {
-         wsi->dxgi.factory->Release();
+         wsi_win32_finish_dxgi(wsi);
          vk_free(alloc, wsi);
          result = VK_ERROR_INITIALIZATION_FAILED;
          goto fail;
@@ -1212,10 +1228,6 @@ wsi_win32_finish_wsi(struct wsi_device *wsi_device,
    if (!wsi)
       return;
 
-   if (wsi->dxgi.factory)
-      wsi->dxgi.factory->Release();
-   if (wsi->dxgi.dcomp)
-      wsi->dxgi.dcomp->Release();
-
+   wsi_win32_finish_dxgi(wsi);
    vk_free(alloc, wsi);
 }

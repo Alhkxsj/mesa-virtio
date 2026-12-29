@@ -257,7 +257,7 @@ struct Shader_xlate {
    struct {
       uint d3d;
       uint tgsi;
-   } clip_distance_mapping[2], cull_distance_mapping[2];
+   } clip_distance_mapping[2];
    uint num_clip_distances_declared;
    uint num_cull_distances_declared;
 
@@ -353,14 +353,6 @@ translate_semantic_index(struct Shader_xlate *sx,
          idx = sx->clip_distance_mapping[1].tgsi;
       }
       break;
-/*   case D3D10_SB_NAME_CULL_DISTANCE:
-      if (sx->cull_distance_mapping[0].d3d == operand->base.index[0].imm) {
-         idx = sx->cull_distance_mapping[0].tgsi;
-      } else {
-         assert(sx->cull_distance_mapping[1].d3d == operand->base.index[0].imm);
-         idx = sx->cull_distance_mapping[1].tgsi;
-      }
-      break;*/
    default:
       idx = 0;
    }
@@ -1192,6 +1184,7 @@ texture_dim_from_tgsi_target(unsigned tgsi_target)
    }
 }
 
+#ifndef NDEBUG
 static bool
 operand_is_scalar(const struct Shader_src_operand *operand)
 {
@@ -1199,29 +1192,46 @@ operand_is_scalar(const struct Shader_src_operand *operand)
           operand->swizzle[1] == operand->swizzle[2] &&
           operand->swizzle[2] == operand->swizzle[3];
 }
+#endif
 
-static void
+static bool
 Shader_add_call(struct Shader_xlate *sx,
                 unsigned d3d_label,
                 unsigned tgsi_label_token)
 {
-   ASSERT(sx->num_calls < sx->max_calls);
+   if (sx->num_calls == sx->max_calls) {
+      size_t size = sx->max_calls * sizeof(*sx->calls);
+      struct Shader_call *grown = REALLOC(sx->calls, size, size * 2);
+      if (!grown)
+         return false;
+      sx->calls = grown;
+      sx->max_calls *= 2;
+   }
 
    sx->calls[sx->num_calls].d3d_label = d3d_label;
    sx->calls[sx->num_calls].tgsi_label_token = tgsi_label_token;
    sx->num_calls++;
+   return true;
 }
 
-static void
+static bool
 Shader_add_label(struct Shader_xlate *sx,
                  unsigned d3d_label,
                  unsigned tgsi_insn_no)
 {
-   ASSERT(sx->num_labels < sx->max_labels);
+   if (sx->num_labels == sx->max_labels) {
+      size_t size = sx->max_labels * sizeof(*sx->labels);
+      struct Shader_label *grown = REALLOC(sx->labels, size, size * 2);
+      if (!grown)
+         return false;
+      sx->labels = grown;
+      sx->max_labels *= 2;
+   }
 
    sx->labels[sx->num_labels].d3d_label = d3d_label;
    sx->labels[sx->num_labels].tgsi_insn_no = tgsi_insn_no;
    sx->num_labels++;
+   return true;
 }
 
 
@@ -1312,7 +1322,6 @@ Shader_tgsi_translate(const unsigned *code,
    uint nr_tokens;
    bool shader_dumped = false;
    bool inside_sub = false;
-   uint i, j;
 
    sx = CALLOC_STRUCT(Shader_xlate);
    if (!sx) {
@@ -1326,17 +1335,14 @@ Shader_tgsi_translate(const unsigned *code,
       shader_dumped = true;
    }
 
-   sx->max_calls = 64;
-   sx->calls = (struct Shader_call *)MALLOC(sx->max_calls *
-                                           sizeof(struct Shader_call));
-   sx->num_calls = 0;
+   sx->max_calls = sx->max_labels = 64;
+   sx->calls = MALLOC(sx->max_calls * sizeof(*sx->calls));
+   sx->labels = MALLOC(sx->max_labels * sizeof(*sx->labels));
+   if (!sx->calls || !sx->labels)
+      goto out;
 
-   sx->max_labels = 64;
-   sx->labels = (struct Shader_label *)MALLOC(sx->max_labels *
-                                             sizeof(struct Shader_call));
-   sx->num_labels = 0;
-
-
+   if (output_mapping)
+      memset(output_mapping, 0xff, PIPE_MAX_SHADER_OUTPUTS * sizeof(*output_mapping));
 
    /* Header. */
    switch (parser.header.type) {
@@ -1353,7 +1359,8 @@ Shader_tgsi_translate(const unsigned *code,
       UNREACHABLE("unsupported D3D10_SB_SHADER\n");
    }
 
-   assert(ureg);
+   if (!ureg)
+      goto out;
    sx->ureg = ureg;
 
    while (Shader_parse_opcode(&parser, &opcode)) {
@@ -2232,6 +2239,8 @@ Shader_tgsi_translate(const unsigned *code,
 
             if (output_mapping) {
                unsigned nr_outputs = ureg_get_nr_outputs(ureg);
+               if (nr_outputs >= PIPE_MAX_SHADER_OUTPUTS)
+                  goto out;
                output_mapping[nr_outputs]
                   = opcode.dst[0].base.index[0].imm;
             }
@@ -2249,6 +2258,8 @@ Shader_tgsi_translate(const unsigned *code,
 
          if (output_mapping) {
             unsigned nr_outputs = ureg_get_nr_outputs(ureg);
+            if (nr_outputs >= PIPE_MAX_SHADER_OUTPUTS)
+               goto out;
             output_mapping[nr_outputs]
                = opcode.dst[0].base.index[0].imm;
          }
@@ -2263,6 +2274,8 @@ Shader_tgsi_translate(const unsigned *code,
              */
             unsigned numcliporcull = sx->num_clip_distances_declared +
                                      sx->num_cull_distances_declared;
+            if (numcliporcull >= ARRAY_SIZE(sx->clip_distance_mapping))
+               goto out;
             sx->clip_distance_mapping[numcliporcull].d3d =
                opcode.dst[0].base.index[0].imm;
             sx->clip_distance_mapping[numcliporcull].tgsi = numcliporcull;
@@ -2276,14 +2289,6 @@ Shader_tgsi_translate(const unsigned *code,
                ureg_property(ureg, TGSI_PROPERTY_NUM_CULLDIST_ENABLED,
                              sx->num_cull_distances_declared);
             }
-         } else if (0 && opcode.dcl_siv_name == D3D10_SB_NAME_CULL_DISTANCE) {
-            sx->cull_distance_mapping[sx->num_cull_distances_declared].d3d =
-               opcode.dst[0].base.index[0].imm;
-            sx->cull_distance_mapping[sx->num_cull_distances_declared].tgsi =
-               sx->num_cull_distances_declared;
-            ++sx->num_cull_distances_declared;
-            ureg_property(ureg, TGSI_PROPERTY_NUM_CULLDIST_ENABLED,
-                          sx->num_cull_distances_declared);
          }
 
          dcl_base_output(sx, ureg,
@@ -2303,6 +2308,8 @@ Shader_tgsi_translate(const unsigned *code,
 
          if (output_mapping) {
             unsigned nr_outputs = ureg_get_nr_outputs(ureg);
+            if (nr_outputs >= PIPE_MAX_SHADER_OUTPUTS)
+               goto out;
             output_mapping[nr_outputs]
                = opcode.dst[0].base.index[0].imm;
          }
@@ -2317,8 +2324,8 @@ Shader_tgsi_translate(const unsigned *code,
          {
             uint i;
 
-            assert(opcode.specific.dcl_num_temps + sx->declared_temps <=
-                   SHADER_MAX_TEMPS);
+            if (opcode.specific.dcl_num_temps > SHADER_MAX_TEMPS - sx->declared_temps)
+               goto out;
 
             sx->temp_offset = sx->declared_temps;
 
@@ -2336,10 +2343,9 @@ Shader_tgsi_translate(const unsigned *code,
             /* XXX: Add true indexable temps to gallium.
              */
 
-            assert(opcode.specific.dcl_indexable_temp.index <
-                   SHADER_MAX_INDEXABLE_TEMPS);
-            assert(opcode.specific.dcl_indexable_temp.count + sx->declared_temps <=
-                   SHADER_MAX_TEMPS);
+            if (opcode.specific.dcl_indexable_temp.index >= SHADER_MAX_INDEXABLE_TEMPS ||
+                opcode.specific.dcl_indexable_temp.count > SHADER_MAX_TEMPS - sx->declared_temps)
+               goto out;
 
             sx->indexable_temp_offsets[opcode.specific.dcl_indexable_temp.index] =
                sx->declared_temps;
@@ -2420,7 +2426,6 @@ Shader_tgsi_translate(const unsigned *code,
                sw_nest++;
             } else if (sc.type == D3D10_SB_OPCODE_ENDSWITCH) {
                if (sw_nest == 0) {
-                  Shader_opcode_free(&sc);
                   break;
                }
                sw_nest--;
@@ -2436,7 +2441,6 @@ Shader_tgsi_translate(const unsigned *code,
                         sc.type == D3D10_SB_OPCODE_CONTINUEC) && lp_nest == 0) {
                has_cont = true;
             }
-            Shader_opcode_free(&sc);
          }
 
          sw = &sx->switches[sx->switch_depth++];
@@ -2465,7 +2469,6 @@ Shader_tgsi_translate(const unsigned *code,
                   sw_nest++;
                } else if (sc.type == D3D10_SB_OPCODE_ENDSWITCH) {
                   if (sw_nest == 0) {
-                     Shader_opcode_free(&sc);
                      break;
                   }
                   sw_nest--;
@@ -2480,7 +2483,6 @@ Shader_tgsi_translate(const unsigned *code,
                            ureg_scalar(ureg_src(sw->is_default), TGSI_SWIZZLE_X),
                            ureg_scalar(ureg_src(ne_tmp), TGSI_SWIZZLE_X));
                }
-               Shader_opcode_free(&sc);
             }
             ureg_release_temporary(ureg, ne_tmp);
          }
@@ -2602,10 +2604,11 @@ Shader_tgsi_translate(const unsigned *code,
             }
             break;
          case D3D10_SB_OPCODE_CALLC: {
-            unsigned label = opcode.src[1].base.index[0].imm;
+            unsigned call_label = opcode.src[1].base.index[0].imm;
             unsigned tgsi_token_label = 0;
             ureg_CAL(ureg, &tgsi_token_label);
-            Shader_add_call(sx, label, tgsi_token_label);
+            if (!Shader_add_call(sx, call_label, tgsi_token_label))
+               goto out;
          }
             break;
          case D3D10_SB_OPCODE_DISCARD:
@@ -2630,14 +2633,16 @@ Shader_tgsi_translate(const unsigned *code,
          tgsi_inst_no = ureg_get_instruction_number(ureg);
          ureg_BGNSUB(ureg);
          inside_sub = true;
-         Shader_add_label(sx, label, tgsi_inst_no);
+         if (!Shader_add_label(sx, label, tgsi_inst_no))
+            goto out;
       }
          break;
       case D3D10_SB_OPCODE_CALL: {
          unsigned label = opcode.src[0].base.index[0].imm;
          unsigned tgsi_token_label = 0;
          ureg_CAL(ureg, &tgsi_token_label);
-         Shader_add_call(sx, label, tgsi_token_label);
+         if (!Shader_add_call(sx, label, tgsi_token_label))
+            goto out;
       }
          break;
       case D3D10_SB_OPCODE_EMIT:
@@ -2698,9 +2703,10 @@ Shader_tgsi_translate(const unsigned *code,
                       opcode.num_src, 0);
          }
       }
-
-      Shader_opcode_free(&opcode);
    }
+
+   if (parser.curr != parser.code + parser.header.size)
+      goto out;
 
    if (inside_sub) {
       ureg_ENDSUB(ureg);
@@ -2708,7 +2714,8 @@ Shader_tgsi_translate(const unsigned *code,
 
    ureg_END(ureg);
 
-   for (i = 0; i < sx->num_calls; ++i) {
+   for (uint i = 0; i < sx->num_calls; ++i) {
+      uint j;
       for (j = 0; j < sx->num_labels; ++j) {
          if (sx->calls[i].d3d_label == sx->labels[j].d3d_label) {
             ureg_fixup_label(sx->ureg,
@@ -2717,20 +2724,24 @@ Shader_tgsi_translate(const unsigned *code,
             break;
          }
       }
-      ASSERT(j < sx->num_labels);
+      if (j == sx->num_labels)
+         goto out;
    }
+   tokens = ureg_get_tokens(ureg, &nr_tokens);
+
+out:
    FREE(sx->labels);
    FREE(sx->calls);
    FREE(sx);
-
-   tokens = ureg_get_tokens(ureg, &nr_tokens);
-   assert(tokens);
-   ureg_destroy(ureg);
+   if (ureg)
+      ureg_destroy(ureg);
+   if (!tokens)
+      return NULL;
 
    /* The TGSI of every shader, to the file log (DebugPrintf writes there
     * while C:\\mali\\log exists): when the driver's TGSI-to-NIR step rejects
     * one, this is what it was given. */
-   if (tokens && (st_debug & ST_DEBUG_TGSI)) {
+   if (st_debug & ST_DEBUG_TGSI) {
       const size_t size = 65536;
       char *text = (char *)malloc(size);
       if (text) {

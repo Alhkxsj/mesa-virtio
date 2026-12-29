@@ -81,7 +81,7 @@ struct stw_winsys
    /**
     * Present the color buffer to the window associated with the device context.
     */
-   void
+   bool
    (*present)( struct pipe_screen *screen,
                struct pipe_context *context,
                struct pipe_resource *res,

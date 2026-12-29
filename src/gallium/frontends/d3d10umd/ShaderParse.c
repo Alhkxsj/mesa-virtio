@@ -33,7 +33,7 @@
 #include "Debug.h"
 #include "ShaderParse.h"
 
-#include "util/u_memory.h"
+#include <string.h>
 
 
 void
@@ -299,15 +299,17 @@ Shader_parse_opcode(struct Shader_parser *parser,
                          struct Shader_opcode *opcode)
 {
    const unsigned *curr = parser->curr;
+   const unsigned *end = parser->code + parser->header.size;
    const struct dx10_opcode_info *info;
    unsigned length;
    bool opcode_is_extended;
    unsigned i;
 
-   if (curr >= parser->code + parser->header.size) {
+   if (curr >= end) {
       return false;
    }
 
+   unsigned remaining = (unsigned)(end - curr);
    memset(opcode, 0, sizeof *opcode);
 
    /* Opcode type. */
@@ -317,27 +319,19 @@ Shader_parse_opcode(struct Shader_parser *parser,
       opcode->customdata._class = DECODE_D3D10_SB_CUSTOMDATA_CLASS(*curr);
       curr++;
 
-      assert(opcode->customdata._class == D3D10_SB_CUSTOMDATA_DCL_IMMEDIATE_CONSTANT_BUFFER);
-
+      if (remaining < 2 || *curr < 2 || *curr > remaining)
+         return false;
       opcode->customdata.u.constbuf.count = *curr - 2;
-      curr++;
-
-      opcode->customdata.u.constbuf.data = MALLOC(opcode->customdata.u.constbuf.count * sizeof(unsigned));
-      assert(opcode->customdata.u.constbuf.data);
-
-      memcpy(opcode->customdata.u.constbuf.data,
-             curr,
-             opcode->customdata.u.constbuf.count * sizeof(unsigned));
-      curr += opcode->customdata.u.constbuf.count;
-
-      parser->curr = curr;
+      opcode->customdata.u.constbuf.data = curr + 1;
+      parser->curr += *curr;
       return true;
    }
 
    opcode->dcl_siv_name = D3D10_SB_NAME_UNDEFINED;
 
    /* Lookup extra information based on opcode type. */
-   assert(opcode->type < D3D10_SB_NUM_OPCODES);
+   if (opcode->type >= D3D10_SB_NUM_OPCODES)
+      return false;
    info = &opcode_info[opcode->type];
 
    /* Opcode specific. */
@@ -386,7 +380,8 @@ Shader_parse_opcode(struct Shader_parser *parser,
 
    /* Opcode length in DWORDs. */
    length = DECODE_D3D10_SB_TOKENIZED_INSTRUCTION_LENGTH(*curr);
-   assert(curr + length <= parser->code + parser->header.size);
+   if (!length || length > remaining)
+      return false;
 
    /* Opcode specific fields in token0. */
    switch (opcode->type) {
@@ -442,10 +437,8 @@ Shader_parse_opcode(struct Shader_parser *parser,
 
       num_components = DECODE_D3D10_SB_OPERAND_NUM_COMPONENTS(*curr);
       if (num_components == D3D10_SB_OPERAND_4_COMPONENT) {
-         D3D10_SB_OPERAND_4_COMPONENT_SELECTION_MODE selection_mode;
-
-         selection_mode = DECODE_D3D10_SB_OPERAND_4_COMPONENT_SELECTION_MODE(*curr);
-         assert(selection_mode == D3D10_SB_OPERAND_4_COMPONENT_MASK_MODE);
+         assert(DECODE_D3D10_SB_OPERAND_4_COMPONENT_SELECTION_MODE(*curr) ==
+                D3D10_SB_OPERAND_4_COMPONENT_MASK_MODE);
 
          opcode->dst[i].mask = DECODE_D3D10_SB_OPERAND_4_COMPONENT_MASK(*curr);
       } else {
@@ -617,14 +610,4 @@ skip:
    parser->curr += length;
 
    return true;
-}
-
-void
-Shader_opcode_free(struct Shader_opcode *opcode)
-{
-   if (opcode->type == D3D10_SB_OPCODE_CUSTOMDATA) {
-      if (opcode->customdata._class == D3D10_SB_CUSTOMDATA_DCL_IMMEDIATE_CONSTANT_BUFFER) {
-         FREE(opcode->customdata.u.constbuf.data);
-      }
-   }
 }

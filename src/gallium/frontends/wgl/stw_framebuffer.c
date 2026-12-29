@@ -624,6 +624,7 @@ DrvPresentBuffers(HDC hdc, LPPRESENTBUFFERS data)
       }
    }
 
+   BOOL result = true;
    if (!fb->minimized) {
       if (fb->shared_surface) {
          stw_dev->stw_winsys->compose(screen,
@@ -633,7 +634,7 @@ DrvPresentBuffers(HDC hdc, LPPRESENTBUFFERS data)
                                       data->ullPresentToken);
       }
       else {
-         stw_dev->stw_winsys->present(screen, pipe, res, hdc, &fb->present_state);
+         result = stw_dev->stw_winsys->present(screen, pipe, res, hdc, &fb->present_state);
       }
    }
 
@@ -642,7 +643,7 @@ DrvPresentBuffers(HDC hdc, LPPRESENTBUFFERS data)
 
    stw_framebuffer_unlock(fb);
 
-   return true;
+   return result;
 }
 
 
@@ -688,13 +689,13 @@ stw_framebuffer_present_locked(HDC hdc,
       struct stw_context *ctx = stw_current_context();
       struct pipe_context *pipe = ctx ? ctx->st->pipe : NULL;
 
-      stw_dev->stw_winsys->present(screen, pipe, res, hdc, &fb->present_state);
+      BOOL result = stw_dev->stw_winsys->present(screen, pipe, res, hdc, &fb->present_state);
 
       stw_framebuffer_update(fb);
       stw_notify_current_locked(fb);
       stw_framebuffer_unlock(fb);
 
-      return true;
+      return result;
    }
 }
 

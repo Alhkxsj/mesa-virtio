@@ -222,7 +222,7 @@ if ($WithWgl) {
     $smoke = Join-Path $ScriptDir "src/gallium/targets/libgl-gdi/tests/panfrost_smoke.c"
     $obj = Join-Path $mesonBuild "panfrost_smoke.obj"
     $exe = Join-Path $glDir "panfrost_smoke.exe"
-    & $clangCl --target=aarch64-pc-windows-msvc /nologo /std:c11 /MT /O2 $smoke "/Fo$obj" "/Fe$exe" /link opengl32.lib user32.lib gdi32.lib
+    & $clangCl --target=aarch64-pc-windows-msvc /nologo /std:c11 /W4 /WX /MT /O2 $smoke "/Fo$obj" "/Fe$exe" /link opengl32.lib user32.lib gdi32.lib
     if ($LASTEXITCODE -ne 0) { throw "WGL smoke test build failed" }
     Copy-Item -Force $gl,$wgl $glDir
 }

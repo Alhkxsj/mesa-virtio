@@ -241,7 +241,7 @@ pan_display_create(struct pipe_screen *screen, HWND hwnd, unsigned width, unsign
 }
 #endif
 
-static void
+static bool
 wgl_present(struct pipe_screen *screen,
             struct pipe_context *ctx,
             struct pipe_resource *res,
@@ -267,25 +267,27 @@ wgl_present(struct pipe_screen *screen,
       winsys = llvmpipe_screen(screen)->winsys;
       dt = llvmpipe_resource(res)->dt;
       gdi_sw_display(winsys, dt, hDC);
-      return;
+      return true;
    }
 #endif
 
 #ifdef GALLIUM_D3D12
    if (use_d3d12) {
       d3d12_wgl_present(screen, ctx, res, hDC);
-      return;
+      return true;
    }
 #endif
 
 #ifdef GALLIUM_PANFROST
    if (use_panfrost) {
       if (!ctx)
-         return;
+         return false;
       HWND hwnd = WindowFromDC(hDC);
-      if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) || !res) {
+      if (!hwnd || !res)
+         return false;
+      if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
          ctx->flush(ctx, NULL, PIPE_FLUSH_END_OF_FRAME);
-         return;
+         return true;
       }
       struct pan_display *p = state->data;
       if (p && (p->shared->width0 != res->width0 || p->shared->height0 != res->height0)) {
@@ -297,7 +299,7 @@ wgl_present(struct pipe_screen *screen,
          p = pan_display_create(screen, hwnd, res->width0, res->height0);
          if (!p) {
             ctx->flush(ctx, NULL, PIPE_FLUSH_END_OF_FRAME);
-            return;
+            return false;
          }
          state->data = p;
          state->destroy = pan_display_destroy;
@@ -314,22 +316,25 @@ wgl_present(struct pipe_screen *screen,
       ctx->blit(ctx, &blit);
       struct pipe_fence_handle *fence = NULL;
       ctx->flush(ctx, &fence, PIPE_FLUSH_END_OF_FRAME);
-      if (fence) {
-         if (screen->fence_finish(screen, ctx, fence, UINT64_MAX) &&
-             FAILED(vkb_flip(p->display, p->frame, 1))) {
-            pan_display_destroy(p);
-            *state = (struct stw_present_state){0};
-         }
-         screen->fence_reference(screen, &fence, NULL);
+      if (!fence)
+         return false;
+      bool ready = screen->fence_finish(screen, ctx, fence, UINT64_MAX);
+      screen->fence_reference(screen, &fence, NULL);
+      if (!ready)
+         return false;
+      if (FAILED(vkb_flip(p->display, p->frame, 1))) {
+         pan_display_destroy(p);
+         *state = (struct stw_present_state){0};
+         return false;
       }
-      return;
+      return true;
    }
 #endif
 
 #ifdef GALLIUM_ZINK
    if (use_zink) {
       screen->flush_frontbuffer(screen, ctx, res, 0, 0, hDC, 0, NULL);
-      return;
+      return true;
    }
 #endif
 
@@ -338,6 +343,7 @@ wgl_present(struct pipe_screen *screen,
    dt = softpipe_resource(res)->dt,
    gdi_sw_display(winsys, dt, hDC);
 #endif
+   return true;
 }
 
 

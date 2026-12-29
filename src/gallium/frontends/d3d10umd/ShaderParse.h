@@ -48,7 +48,7 @@ struct Shader_header {
 
 struct dx10_imm_const_buf {
    unsigned count;
-   unsigned *data;
+   const unsigned *data;
 };
 
 struct dx10_customdata {
@@ -164,9 +164,6 @@ Shader_parse_init(struct Shader_parser *parser,
 bool
 Shader_parse_opcode(struct Shader_parser *parser,
                          struct Shader_opcode *opcode);
-
-void
-Shader_opcode_free(struct Shader_opcode *opcode);
 
 
 const struct tgsi_token *

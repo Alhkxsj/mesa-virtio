@@ -1181,11 +1181,15 @@ GENX(csf_submit_batch)(struct panfrost_batch *batch)
             panvk_kbase_dvfs_notify_active(dev->kmod.kbase_dvfs);
 #endif
 
-         if (dev->debug & (PAN_DBG_TRACE | PAN_DBG_SYNC)) {
-            ASSERTED int wret = kbase_csf_wait(&ctx->csf.kbase_queue, 1,
-                                               &target, UINT64_MAX);
-            assert(wret > 0);
+         bool debug = dev->debug & (PAN_DBG_TRACE | PAN_DBG_SYNC);
+         if (debug) {
+            int wret = kbase_csf_wait(&ctx->csf.kbase_queue, 1,
+                                      &target, UINT64_MAX);
+            if (wret <= 0)
+               ret = wret < 0 && errno ? errno : EIO;
+         }
 
+         if (debug && !ret) {
             struct pan_csf_tiler_oom_ctx *tiler_oom_ctx =
                batch->csf.tiler_oom_ctx.cpu;
             if (tiler_oom_ctx != NULL && tiler_oom_ctx->counter > 0) {
@@ -1378,13 +1382,13 @@ emit_ir_fbd(struct pan_csf_tiler_oom_ctx *ctx, enum pan_rendering_pass pass,
    ir_descs.fbd = desc_addr;
 #endif
 
-   desc_addr += fb_sz;
+   desc_addr = (uint8_t *)desc_addr + fb_sz;
 
    const int crc_rt = GENX(pan_select_crc_rt)(fb, fb->tile_size);
    const bool has_zs_ext = (fb->zs.view.zs || fb->zs.view.s || crc_rt >= 0);
    if (has_zs_ext) {
       ir_descs.zs_crc = desc_addr;
-      desc_addr += pan_size(ZS_CRC_EXTENSION);
+      desc_addr = (uint8_t *)desc_addr + pan_size(ZS_CRC_EXTENSION);
    }
 
    ir_descs.rts = desc_addr;
@@ -2078,12 +2082,11 @@ csf_emit_draw_state(struct panfrost_batch *batch,
    if ((vs && vs->info.writes_global) || (fs && fs->info.writes_global))
       batch->csf.has_lsc_writes = true;
 
-   ASSERTED bool idvs = vs->info.vs.idvs;
    bool fs_required = panfrost_fs_required(
       fs, ctx->blend, &ctx->pipe_framebuffer, ctx->depth_stencil);
    bool secondary_shader = vs->info.vs.secondary_enable && fs_required;
 
-   assert(idvs && "IDVS required for CSF");
+   assert(vs->info.vs.idvs && "IDVS required for CSF");
 
    GENX(csf_select_endpoint_sb)(batch, PANFROST_SB_RENDER);
    struct cs_builder *b = batch->csf.cs.builder;
@@ -2342,10 +2345,6 @@ static struct cs_index
 csf_emit_indirect_draw_count(struct cs_builder *b, struct cs_index address,
                              const struct pipe_draw_indirect_info *indirect)
 {
-   if (!indirect ||
-       (!indirect->indirect_draw_count && indirect->draw_count == 1))
-      return cs_undef();
-
    struct cs_index counter = cs_reg32(b, 66);
    if (indirect->indirect_draw_count) {
       struct cs_index max_count = cs_reg32(b, 68);
@@ -2382,14 +2381,15 @@ csf_emit_indirect_draws(struct panfrost_batch *batch,
       cs_move32_to(b, cs_sr_reg32(b, IDVS, INDEX_OFFSET), 0);
 
    struct cs_index address = cs_reg64(b, 64);
-   struct cs_index counter = csf_emit_indirect_draw_count(b, address, indirect);
-   cs_move64_to(b, address, indirect_gpu_addr);
-
-   if (counter.type == CS_INDEX_UNDEF) {
+   if (!indirect ||
+       (!indirect->indirect_draw_count && indirect->draw_count == 1)) {
+      cs_move64_to(b, address, indirect_gpu_addr);
       csf_run_indirect_draw(batch, indexed, address, flags_override, drawid);
       return;
    }
 
+   struct cs_index counter = csf_emit_indirect_draw_count(b, address, indirect);
+   cs_move64_to(b, address, indirect_gpu_addr);
    cs_while(b, MALI_CS_CONDITION_NEQUAL, counter) {
       csf_run_indirect_draw(batch, indexed, address, flags_override, drawid);
 
@@ -2582,11 +2582,13 @@ get_kbase_group_priority(struct panfrost_context *ctx)
    return 1;
 }
 
+#ifndef _WIN32
 static bool
 csf_kbase_queue_is_busy(void *queue_ctx)
 {
    return kbase_csf_queue_is_busy((struct kbase_csf_queue *)queue_ctx);
 }
+#endif
 
 static int
 csf_kbase_init_context(struct panfrost_context *ctx)
