@@ -306,9 +306,9 @@ typedef struct {
    /* For a source, the swizzle. For a destination, acts a bit like a
     * write mask. Identity for the full 32-bit, H00 for only caring about
     * the lower half, other values unused. */
-   enum bi_swizzle swizzle : 6;
+   uint32_t swizzle        : 6; /* enum bi_swizzle */
    uint32_t offset         : 3;
-   enum bi_index_type type : 4;
+   uint32_t type           : 4; /* enum bi_index_type */
 
    /* Last use of an SSA value; similar to discard, but applies to the
     * SSA analysis and does not have any HW restrictions (discard gets

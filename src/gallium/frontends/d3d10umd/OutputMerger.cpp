@@ -640,11 +640,11 @@ translateBlend(Device *pDevice,
       case D3D10_DDI_BLEND_SRC1_COLOR:
       case D3D10_DDI_BLEND_SRC1_ALPHA:
          LOG_UNSUPPORTED(true);
-         return D3D10_DDI_BLEND_ZERO;
+         return PIPE_BLENDFACTOR_ZERO;
       case D3D10_DDI_BLEND_INV_SRC1_COLOR:
       case D3D10_DDI_BLEND_INV_SRC1_ALPHA:
          LOG_UNSUPPORTED(true);
-         return D3D10_DDI_BLEND_ONE;
+         return PIPE_BLENDFACTOR_ONE;
       default:
          break;
       }

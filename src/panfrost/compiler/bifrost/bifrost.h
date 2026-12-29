@@ -103,7 +103,7 @@ struct bifrost_header {
    unsigned zero1 : 5;
 
    /* Flush-to-zero mode, leave zero for GL */
-   enum bifrost_ftz flush_to_zero : 2;
+   unsigned flush_to_zero : 2; /* enum bifrost_ftz */
 
    /* Convert any infinite result of any floating-point operation to the
     * biggest representable number */
@@ -113,11 +113,11 @@ struct bifrost_header {
    unsigned suppress_nan : 1;
 
    /* Floating-point excception handling mode */
-   enum bifrost_exceptions float_exceptions : 2;
+   unsigned float_exceptions : 2; /* enum bifrost_exceptions */
 
    /* Enum describing the flow control, which matters for handling
     * divergence and reconvergence efficiently */
-   enum bifrost_flow flow_control : 3;
+   unsigned flow_control : 3; /* enum bifrost_flow */
 
    /* Reserved */
    unsigned zero2 : 1;
@@ -143,8 +143,8 @@ struct bifrost_header {
    unsigned dependency_wait : 8;
    unsigned dependency_slot : 3;
 
-   enum bifrost_message_type message_type      : 5;
-   enum bifrost_message_type next_message_type : 5;
+   unsigned message_type      : 5; /* enum bifrost_message_type */
+   unsigned next_message_type : 5; /* enum bifrost_message_type */
 } __attribute__((packed));
 
 enum bifrost_packed_src {

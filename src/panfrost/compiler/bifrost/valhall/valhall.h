@@ -62,14 +62,14 @@ struct va_src_info {
    bool halfswizzle  : 1;
    bool widen        : 1;
    bool combine      : 1;
-   enum va_size size : 3;
+   unsigned size     : 3; /* enum va_size */
 } __attribute__((packed));
 
 struct va_opcode_info {
    uint64_t exact;
    struct va_src_info srcs[4];
    uint8_t type_size         : 8;
-   enum va_unit unit         : 4;
+   unsigned unit             : 4; /* enum va_unit */
    unsigned nr_srcs          : 3;
    unsigned nr_staging_srcs  : 2;
    unsigned nr_staging_dests : 2;

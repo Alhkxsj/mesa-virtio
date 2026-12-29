@@ -18,12 +18,12 @@ struct MALI_BLEND_EQUATION;
 struct pan_blend_equation {
    unsigned blend_enable                  : 1;
    unsigned is_float                      : 1;
-   enum pipe_blend_func rgb_func          : 3;
-   enum pipe_blendfactor rgb_src_factor   : 5;
-   enum pipe_blendfactor rgb_dst_factor   : 5;
-   enum pipe_blend_func alpha_func        : 3;
-   enum pipe_blendfactor alpha_src_factor : 5;
-   enum pipe_blendfactor alpha_dst_factor : 5;
+   unsigned rgb_func                      : 3; /* enum pipe_blend_func */
+   unsigned rgb_src_factor                : 5; /* enum pipe_blendfactor */
+   unsigned rgb_dst_factor                : 5; /* enum pipe_blendfactor */
+   unsigned alpha_func                    : 3; /* enum pipe_blend_func */
+   unsigned alpha_src_factor              : 5; /* enum pipe_blendfactor */
+   unsigned alpha_dst_factor              : 5; /* enum pipe_blendfactor */
    unsigned color_mask                    : 4;
 };
 
