@@ -23,7 +23,13 @@ if with_panfrost_vdrm
   libpankmod_lib_args += '-DHAVE_PANFROST_VDRM'
   libpankmod_lib_link_with += libvdrm
   if panfrost_kmds.contains('kbase')
+    libpankmod_lib_inc += include_directories('virtio/os')
     libpankmod_lib_code += 'virtio/kbase_virtio.c'
+    if host_machine.system() == 'windows'
+      libpankmod_lib_code += 'virtio/os/kbase_os_win32.c'
+    else
+      libpankmod_lib_code += 'virtio/os/kbase_os_linux.c'
+    endif
     libpankmod_lib_args += '-DHAVE_KBASE_VDRM'
   endif
 endif
@@ -81,5 +87,12 @@ if with_tests and panfrost_kmds.contains('kbase') and host_machine.system() == '
     ],
   )
   test('pan_kmod_kbase_csf', kbase_csf_test,
+       suite: ['pan-kmod-host'], timeout: 30)
+  kbase_os_test = executable(
+    'kbase_os_test',
+    files('virtio/os/kbase_os_mock.c', 'virtio/os/kbase_os_test.c'),
+    include_directories: [include_directories('virtio/os')],
+  )
+  test('pan_kmod_kbase_os_mock', kbase_os_test,
        suite: ['pan-kmod-host'], timeout: 30)
 endif

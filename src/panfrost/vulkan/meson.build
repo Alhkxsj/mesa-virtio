@@ -71,9 +71,11 @@ libpanvk_files += [sha1_h]
 if panfrost_kmds.contains('kbase')
   libpanvk_files += files('panvk_kbase_sync.c', 'panvk_kbase_csf_sync.c',
                          'panvk_kbase_csf_submit.c', 'panvk_kbase_device.c',
-                         'panvk_kbase_dvfs.c',
                          'panvk_kbase_timeline.c',
                          'panvk_kbase_semaphore.c')
+  if host_machine.system() == 'linux'
+    libpanvk_files += files('panvk_kbase_dvfs.c')
+  endif
 endif
 
 panvk_deps = []
@@ -289,7 +291,7 @@ libvulkan_panfrost = shared_library(
   install : true,
 )
 
-if panfrost_kmds.contains('kbase')
+if panfrost_kmds.contains('kbase') and host_machine.system() == 'linux'
   panvk_kbase_powerd = executable(
     'panvk-kbase-powerd',
     files('panvk_kbase_powerd.c'),
