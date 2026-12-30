@@ -274,6 +274,10 @@ AllocateSurface(Device *d, Resource *r, HANDLE rt, const pipe_resource &t,
       v.vidpn_source_id = desc->pPrimaryDesc->VidPnSourceId;
    }
    D3DDDI_ALLOCATIONINFO2 info = {};
+   if (desc->pPrimaryDesc) {
+      info.Flags.Primary = 1;
+      info.VidPnSourceId = desc->pPrimaryDesc->VidPnSourceId;
+   }
    info.pPrivateDriverData = &v;
    info.PrivateDriverDataSize = sizeof(v);
    D3DDDICB_ALLOCATE a = {};
