@@ -1498,18 +1498,6 @@ cache_invalidate_range(const void *start, size_t size)
 }
 
 static inline void
-seqno_invalidate(struct kbase_csf_queue *q)
-{
-   if (q->seqno->flags & PAN_KMOD_BO_FLAG_IO_COHERENT) {
-#if defined(__aarch64__)
-      __asm__ volatile("dmb ishld" ::: "memory");
-#endif
-      return;
-   }
-   cache_invalidate_range(q->seqno_map, CACHELINE_SIZE);
-}
-
-static inline void
 read_seqno_pair(struct kbase_csf_queue *q, uint64_t *seqno_out,
                 uint32_t *error_out)
 {

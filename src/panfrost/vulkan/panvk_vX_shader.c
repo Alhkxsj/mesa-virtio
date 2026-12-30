@@ -3790,12 +3790,12 @@ panvk_compile_shader(struct panvk_device *dev,
       {
          uint8_t clip_dist_mask = 0;
          if (vs_clip_dist_count >= 0) {
-            clip_dist_mask = BITFIELD_MASK(MIN2(vs_clip_dist_count, 8));
+            clip_dist_mask = (uint8_t)BITFIELD_MASK(MIN2(vs_clip_dist_count, 8));
          } else if (vs_varying_layout) {
             clip_dist_mask = varying_layout_clip_dist_mask(vs_varying_layout);
          } else if (nir->info.clip_distance_array_size > 0) {
             clip_dist_mask =
-               BITFIELD_MASK(MIN2(nir->info.clip_distance_array_size, 8));
+               (uint8_t)BITFIELD_MASK(MIN2(nir->info.clip_distance_array_size, 8));
          }
          if (clip_dist_mask) {
             NIR_PASS(_, nir, panvk_nir_lower_clip_fs, clip_dist_mask);
@@ -3946,12 +3946,12 @@ panvk_compile_shader(struct panvk_device *dev,
          {
             uint8_t clip_dist_mask = 0;
             if (vs_clip_dist_count >= 0) {
-               clip_dist_mask = BITFIELD_MASK(MIN2(vs_clip_dist_count, 8));
+               clip_dist_mask = (uint8_t)BITFIELD_MASK(MIN2(vs_clip_dist_count, 8));
             } else if (vs_varying_layout) {
                clip_dist_mask = varying_layout_clip_dist_mask(vs_varying_layout);
             } else if (db_nir->info.clip_distance_array_size > 0) {
                clip_dist_mask =
-                  BITFIELD_MASK(MIN2(db_nir->info.clip_distance_array_size, 8));
+                  (uint8_t)BITFIELD_MASK(MIN2(db_nir->info.clip_distance_array_size, 8));
             }
             if (clip_dist_mask)
                NIR_PASS(_, db_nir, panvk_nir_lower_clip_fs, clip_dist_mask);
@@ -4012,12 +4012,12 @@ panvk_compile_shader(struct panvk_device *dev,
          {
             uint8_t clip_dist_mask = 0;
             if (vs_clip_dist_count >= 0) {
-               clip_dist_mask = BITFIELD_MASK(MIN2(vs_clip_dist_count, 8));
+               clip_dist_mask = (uint8_t)BITFIELD_MASK(MIN2(vs_clip_dist_count, 8));
             } else if (vs_varying_layout) {
                clip_dist_mask = varying_layout_clip_dist_mask(vs_varying_layout);
             } else if (stats_nir->info.clip_distance_array_size > 0) {
                clip_dist_mask =
-                  BITFIELD_MASK(MIN2(stats_nir->info.clip_distance_array_size, 8));
+                  (uint8_t)BITFIELD_MASK(MIN2(stats_nir->info.clip_distance_array_size, 8));
             }
             if (clip_dist_mask)
                NIR_PASS(_, stats_nir, panvk_nir_lower_clip_fs, clip_dist_mask);
