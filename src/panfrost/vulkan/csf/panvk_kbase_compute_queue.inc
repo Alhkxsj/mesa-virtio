@@ -951,14 +951,14 @@ kbase_compute_init_with_priority(struct panvk_gpu_queue *queue,
       .bo = (uintptr_t)sync_bo,
       .offset = 0,
    };
-   if (!panvk_priv_mem_check_alloc(queue->syncobjs))
+   if (!panvk_priv_mem_check_alloc(queue->syncobjs) ||
+       !panvk_priv_mem_host_addr(queue->syncobjs))
       return panvk_catch_indirect_alloc_failure(VK_ERROR_OUT_OF_DEVICE_MEMORY);
 
-   for (unsigned i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
-      panvk_priv_mem_write(queue->syncobjs, i * sizeof(struct panvk_cs_sync64),
-                           struct panvk_cs_sync64, cell) {
-         *cell = (struct panvk_cs_sync64){.seqno = 1};
-      }
+   panvk_priv_mem_write_array(queue->syncobjs, 0, struct panvk_cs_sync64,
+                              PANVK_SUBQUEUE_COUNT, cells) {
+      for (unsigned i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
+         cells[i] = (struct panvk_cs_sync64){.seqno = 1};
    }
    result = panvk_priv_bo_create(dev, 4096 * (PANVK_SUBQUEUE_COUNT + 1),
                                  PAN_KMOD_BO_FLAG_WB_MMAP,
