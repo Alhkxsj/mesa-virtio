@@ -357,9 +357,10 @@ kbase_is_mtk_platform(void)
 #endif /* !_WIN32 */
 
 static struct pan_kmod_dev *
-kbase_kmod_dev_create(int fd, uint32_t flags,
-                       const struct pan_kmod_allocator *allocator)
+kbase_create_device(int fd, uint32_t flags,
+                    const struct pan_kmod_allocator *allocator, uint64_t luid)
 {
+   (void)luid;
    if (!allocator || (flags & ~(PAN_KMOD_DEV_FLAG_OWNS_FD |
                                PAN_KMOD_DEV_FLAG_MMAP_SYNC_THROUGH_KERNEL))) {
       errno = EINVAL;
@@ -367,7 +368,11 @@ kbase_kmod_dev_create(int fd, uint32_t flags,
    }
 
 #ifdef HAVE_KBASE_VDRM
+#ifdef _WIN32
+   struct kbase_virtio_dev *vdev = kbase_virtio_connect_luid(luid);
+#else
    struct kbase_virtio_dev *vdev = kbase_virtio_connect(fd);
+#endif
    if (vdev) {
       struct pan_kmod_dev_props props;
       if (!kbase_kmod_parse_props(vdev->gpuprops_blob, vdev->gpuprops_size, &props)) {
@@ -1552,7 +1557,7 @@ kbase_kmod_luid(const struct pan_kmod_dev *dev)
 }
 
 struct pan_kmod_bo *
-kbase_import_nt(struct pan_kmod_dev *base, void *handle)
+kbase_import_nt_surface(struct pan_kmod_dev *base, void *handle, struct vkb_surface_pkt *metadata)
 {
    struct kbase_virtio_dev *vdev = kbase_kmod_dev_virtio(base);
    if (!vdev || !handle)
@@ -1576,6 +1581,8 @@ kbase_import_nt(struct pan_kmod_dev *base, void *handle)
    }
    *slot = out;
    bo->virtio_gem_handle = gem;
+   if (metadata)
+      *metadata = surface;
    return out;
 }
 #endif
@@ -1969,6 +1976,13 @@ kbase_kmod_supports_panvk(const struct pan_kmod_dev *dev)
                         core_count, dev->props.gpu_features) != NULL;
 }
 
+static struct pan_kmod_dev *
+kbase_kmod_dev_create(int fd, uint32_t flags,
+                      const struct pan_kmod_allocator *allocator)
+{
+   return kbase_create_device(fd, flags, allocator, 0);
+}
+
 struct pan_kmod_dev *
 kbase_kmod_dev_reopen(const struct pan_kmod_dev *physical, uint32_t flags,
                       const struct pan_kmod_allocator *allocator)
@@ -1983,7 +1997,7 @@ kbase_kmod_dev_reopen(const struct pan_kmod_dev *physical, uint32_t flags,
 #ifdef _WIN32
    flags |= physical->flags;
    flags &= ~PAN_KMOD_DEV_FLAG_OWNS_FD;
-   return kbase_kmod_dev_create(-1, flags, allocator);
+   return kbase_create_device(-1, flags, allocator, kbase_kmod_luid(physical));
 #else
    char path[64];
    int length = snprintf(path, sizeof(path), "/proc/self/fd/%d", physical->fd);

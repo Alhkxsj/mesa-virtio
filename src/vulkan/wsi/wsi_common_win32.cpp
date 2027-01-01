@@ -492,6 +492,10 @@ wsi_create_dxgi_image_mem(const struct wsi_swapchain *drv_chain,
       imported.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR;
       imported.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
       imported.handle = handle;
+      VkMemoryDedicatedAllocateInfo dedicated = {};
+      dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+      dedicated.image = image->image;
+      imported.pNext = &dedicated;
       VkMemoryAllocateInfo alloc = {};
       alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
       alloc.pNext = &imported;

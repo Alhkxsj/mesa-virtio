@@ -12,6 +12,8 @@
 #ifdef _WIN32
 
 #include <errno.h>
+#include <stdio.h>
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -116,9 +118,8 @@ win32_ccmd_call(struct kbase_virtio_dev *vdev,
 }
 
 struct kbase_virtio_dev *
-kbase_virtio_connect(int fd)
+kbase_virtio_connect_luid(uint64_t luid)
 {
-   (void)fd;
    const struct kbase_os_ops *ops = kbase_os_default_ops();
    if (!ops || !ops->open_device) {
       errno = ENOSYS;
@@ -126,7 +127,7 @@ kbase_virtio_connect(int fd)
    }
 
    struct kbase_os_device *os_dev = NULL;
-   int ret = ops->open_device(NULL, &os_dev);
+   int ret = ops->open_device(luid ? &luid : NULL, &os_dev);
    if (ret < 0 || !os_dev) {
       errno = ret < 0 ? -ret : ENODEV;
       return NULL;
@@ -155,6 +156,14 @@ kbase_virtio_connect(int fd)
 
    struct kbase_os_adapter_info info = {0};
    ops->query_info(os_dev, &info);
+   if (!info.luid || (info.caps & VKBASE_REQUIRED_CAPS) != VKBASE_REQUIRED_CAPS) {
+      kbase_virtio_disconnect(vdev);
+      errno = ENODEV;
+      return NULL;
+   }
+   if (getenv("VKB_TRACE_QUEUE"))
+      fprintf(stderr, "VKB ctx=%u luid=%016" PRIx64 " caps=%x ARENA_IO_COHERENT=1\n",
+              kbase_os_win32_ctx_id(os_dev), info.luid, info.caps);
    vdev->luid = info.luid;
    vdev->caps = info.caps;
    vdev->uapi_major = info.uapi_major;
@@ -327,9 +336,12 @@ kbase_virtio_open_nt(struct kbase_virtio_dev *vdev, void *handle,
       vdev->os_ops->bo_free(vdev->os_dev, bo);
       return 0;
    }
-   surface->res_id = desc.res_id;
-   surface->gpu_va = desc.gpu_va;
-   surface->size = desc.size;
+   if (kbase_virtio_query_surface(vdev, desc.allocation, surface) ||
+       surface->res_id != desc.res_id || surface->gpu_va != desc.gpu_va ||
+       surface->size != desc.size) {
+      kbase_virtio_free_dma_heap_shared(vdev, gem, 0);
+      return 0;
+   }
    return gem;
 }
 
@@ -740,8 +752,11 @@ kbase_virtio_queue_wait(struct kbase_virtio_dev *vdev,
       return -1;
    }
    uint32_t slot = queue_id - 1u;
+   const bool trace = getenv("VKB_TRACE_QUEUE") != NULL;
+   if (kbase_virtio_context_status(vdev))
+      return -1;
    uint64_t cur = kbase_os_win32_cached_queue_seqno(vdev->os_dev, slot);
-   if (cur >= target_seqno) {
+   if (!trace && cur >= target_seqno) {
       if (out_current_seqno)
          *out_current_seqno = cur;
       return 0;
@@ -778,6 +793,9 @@ kbase_virtio_queue_wait(struct kbase_virtio_dev *vdev,
          mtx_lock(lock);
 
       if (ret == 0) {
+         if (trace)
+            fprintf(stderr, "VKB ctx=%u queue=%u target=%" PRIu64 " completed=%" PRIu64 "\n",
+                    kbase_virtio_ctx_id(vdev), queue_id, target_seqno, cur);
          if (out_current_seqno)
             *out_current_seqno = cur;
          if (cur >= target_seqno)
@@ -785,12 +803,6 @@ kbase_virtio_queue_wait(struct kbase_virtio_dev *vdev,
          errno = ETIMEDOUT;
          return -1;
       }
-
-      cur = kbase_os_win32_cached_queue_seqno(vdev->os_dev, slot);
-      if (out_current_seqno)
-         *out_current_seqno = cur;
-      if (cur >= target_seqno)
-         return 0;
 
       if (ret != -ETIMEDOUT || timeout_ns == 0) {
          errno = -ret;

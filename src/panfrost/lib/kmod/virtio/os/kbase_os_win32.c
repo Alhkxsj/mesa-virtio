@@ -127,7 +127,9 @@ win32_open_device(const void *native_handle, struct kbase_os_device **out_dev)
    if (!out_dev)
       return -EINVAL;
 
-   const LUID *target_luid = (const LUID *)native_handle;
+   LUID target_luid = {0};
+   if (native_handle)
+      memcpy(&target_luid, native_handle, sizeof(target_luid));
    D3DKMT_ENUMADAPTERS list = {0};
    NTSTATUS st = D3DKMTEnumAdapters(&list);
    if (st < 0)
@@ -140,9 +142,9 @@ win32_open_device(const void *native_handle, struct kbase_os_device **out_dev)
       D3DKMT_HANDLE h = list.Adapters[i].hAdapter;
       bool match = false;
       if (!matched_adapter) {
-         if (!target_luid ||
-             (list.Adapters[i].AdapterLuid.LowPart == target_luid->LowPart &&
-              list.Adapters[i].AdapterLuid.HighPart == target_luid->HighPart)) {
+         if (!native_handle ||
+             (list.Adapters[i].AdapterLuid.LowPart == target_luid.LowPart &&
+              list.Adapters[i].AdapterLuid.HighPart == target_luid.HighPart)) {
             struct vkb_info_pkt info = {0};
             info.h.size = sizeof(info);
             info.h.major = 1;
@@ -680,6 +682,7 @@ win32_bo_import_native(struct kbase_os_device *dev, const void *native_handle,
    bo->size = q.size;
 
    memset(out_desc, 0, sizeof(*out_desc));
+   out_desc->allocation = bo->h_allocation;
    out_desc->size = bo->size;
    out_desc->flags = VKB_BO_SCANOUT;
    out_desc->res_id = bo->res_id;

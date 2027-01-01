@@ -97,7 +97,11 @@ struct kbase_virtio_dev {
    uint32_t signaled_syncobj;
 };
 
+#ifdef _WIN32
+struct kbase_virtio_dev *kbase_virtio_connect_luid(uint64_t luid);
+#else
 struct kbase_virtio_dev *kbase_virtio_connect(int fd);
+#endif
 int kbase_virtio_context_status(struct kbase_virtio_dev *vdev);
 void kbase_virtio_disconnect(struct kbase_virtio_dev *vdev);
 

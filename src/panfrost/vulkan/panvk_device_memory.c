@@ -12,6 +12,9 @@
 #include "panvk_device_memory.h"
 #ifdef _WIN32
 #include "kmod/kbase_kmod.h"
+#include "kmod/virtio/os/vkb_wddm_abi.h"
+#include "panvk_image.h"
+#include <dxgiformat.h>
 #endif
 #include "panvk_entrypoints.h"
 
@@ -102,8 +105,25 @@ panvk_AllocateMemory(VkDevice _device,
    const VkImportMemoryWin32HandleInfoKHR *nt =
       vk_find_struct_const(pAllocateInfo->pNext, IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR);
    if (nt && nt->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT) {
-      mem->bo = kbase_import_nt(device->kmod.dev, nt->handle);
-      if (!mem->bo || pan_kmod_bo_size(mem->bo) < pAllocateInfo->allocationSize) {
+      const VkMemoryDedicatedAllocateInfo *dedicated =
+         vk_find_struct_const(pAllocateInfo->pNext, MEMORY_DEDICATED_ALLOCATE_INFO);
+      struct vkb_surface_pkt surface = {0};
+      mem->bo = kbase_import_nt_surface(device->kmod.dev, nt->handle, &surface);
+      bool valid = mem->bo && surface.size >= pAllocateInfo->allocationSize;
+      if (valid && dedicated && dedicated->image) {
+         const struct panvk_image *image = panvk_image_from_handle(dedicated->image);
+         const struct pan_image_slice_layout *slice = &image->planes[0].plane.layout.slices[0];
+         const VkFormat fmt = image->vk.format;
+         const bool bgra = fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt == VK_FORMAT_B8G8R8A8_SRGB;
+         const bool rgba = fmt == VK_FORMAT_R8G8B8A8_UNORM || fmt == VK_FORMAT_R8G8B8A8_SRGB;
+         valid = ((bgra && surface.format == DXGI_FORMAT_B8G8R8A8_UNORM) ||
+                  (rgba && surface.format == DXGI_FORMAT_R8G8B8A8_UNORM)) &&
+                 surface.width == image->vk.extent.width &&
+                 surface.height == image->vk.extent.height &&
+                 !slice->offset_B && surface.stride == slice->tiled_or_linear.row_stride_B &&
+                 (uint64_t)surface.stride * surface.height <= surface.size;
+      }
+      if (!valid) {
          if (mem->bo)
             pan_kmod_bo_put(mem->bo);
          result = panvk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);

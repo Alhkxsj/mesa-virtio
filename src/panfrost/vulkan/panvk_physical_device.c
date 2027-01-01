@@ -590,6 +590,15 @@ physical_device_init(struct panvk_physical_device *device,
    panvk_arch_dispatch(arch, get_physical_device_properties, instance, device,
                        &device->vk.properties);
 
+#if defined(_WIN32) && defined(HAVE_PAN_KMOD_KBASE)
+   const uint64_t luid = kbase_kmod_luid(device->kmod.dev);
+   if (luid) {
+      memcpy(device->vk.properties.deviceLUID, &luid, sizeof(luid));
+      device->vk.properties.deviceLUIDValid = VK_TRUE;
+      device->vk.properties.deviceNodeMask = 1;
+   }
+#endif
+
    device->vk.supported_sync_types = device->sync_types;
 
    if (wsi_enabled) {

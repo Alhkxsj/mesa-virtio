@@ -35,6 +35,9 @@ struct kbase_os_adapter_info {
 };
 
 struct kbase_os_bo_desc {
+#ifdef _WIN32
+   uint32_t allocation;
+#endif
    uint64_t size;
    uint32_t flags;
    uint32_t res_id;
